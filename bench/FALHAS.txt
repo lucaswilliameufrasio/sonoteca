@@ -1,0 +1,81 @@
+=== blood
+- todas as conexões do banco derrubadas, 3 vezes, a 5.000 req/s
+  respostas {"200":29950,"500":48} erros {"aborted due to deadline":1} p99 1 ms, pior 13 ms
+  50 pedidos depois: ..................................................
+  processo: running, saída 0
+- banco congelado por 4 s, a 2.000 req/s; rota sem banco durante o congelamento
+  sem banco: 200 em 0.000652s
+  respostas {"200":17999} erros {"aborted due to deadline":1} p99 3949 ms, pior 4036 ms
+  50 pedidos depois: ..................................................
+  processo: running, saída 0
+- 2.000 conexões que mandam meio cabeçalho e param, por 40 s
+  pedido normal no meio: 200 em 0.001038s
+  abertas 2000, fechadas pelo servidor 0
+  processo: running, saída 0
+- SIGTERM com 64 conexões em carga
+  parou em 262 ms
+  respostas {"200":33929} erros {"Connection refused (os error 111)":30640,"Connection reset by peer (os error 104)":2,"aborted due to deadline":64,"connection error":104} p99 7 ms, pior 14 ms
+  processo: exited, saída 0
+- 240 s a 20.000 req/s misturados
+  memória: início 7.2 MB
+  memória aos 60 s: 13.9 MB
+  memória aos 120 s: 14.3 MB
+  memória aos 180 s: 14.6 MB
+  respostas {"200":719998} erros {"aborted due to deadline":2} p99 1 ms, pior 14 ms
+  memória no fim: 14.8 MB
+  processo: running, saída 0
+      1 ouvindo na porta 8080: 4 reatores, 4 trabalhadores em cada, limite 190
+=== rust
+- todas as conexões do banco derrubadas, 3 vezes, a 5.000 req/s
+  respostas {"200":29950,"500":48} erros {"aborted due to deadline":1} p99 1 ms, pior 14 ms
+  50 pedidos depois: ..................................................
+  processo: running, saída 0
+- banco congelado por 4 s, a 2.000 req/s; rota sem banco durante o congelamento
+  sem banco: 200 em 0.000682s
+  respostas {"200":17999} erros {"aborted due to deadline":1} p99 3949 ms, pior 4034 ms
+  50 pedidos depois: ..................................................
+  processo: running, saída 0
+- 2.000 conexões que mandam meio cabeçalho e param, por 40 s
+  pedido normal no meio: 200 em 0.000929s
+  abertas 2000, fechadas pelo servidor 0
+  processo: running, saída 0
+- SIGTERM com 64 conexões em carga
+  parou em 287 ms
+  respostas {"200":30754} erros {"Connection refused (os error 111)":33532,"aborted due to deadline":64,"connection closed before message completed":3} p99 6 ms, pior 13 ms
+  processo: exited, saída 0
+- 240 s a 20.000 req/s misturados
+  memória: início 1.8 MB
+  memória aos 60 s: 6.2 MB
+  memória aos 120 s: 5.4 MB
+  memória aos 180 s: 5.4 MB
+  respostas {"200":719998} erros {} p99 1 ms, pior 5 ms
+  memória no fim: 5.3 MB
+  processo: running, saída 0
+      1 ouvindo na porta 8080
+=== raw
+- todas as conexões do banco derrubadas, 3 vezes, a 5.000 req/s
+  respostas {"200":29968,"500":32} erros {"aborted due to deadline":1} p99 1 ms, pior 15 ms
+  50 pedidos depois: ..................................................
+  processo: running, saída 0
+- banco congelado por 4 s, a 2.000 req/s; rota sem banco durante o congelamento
+  sem banco: 200 em 0.000775s
+  respostas {"200":17997} erros {"aborted due to deadline":1} p99 3949 ms, pior 4035 ms
+  50 pedidos depois: ..................................................
+  processo: running, saída 0
+- 2.000 conexões que mandam meio cabeçalho e param, por 40 s
+  pedido normal no meio: 200 em 0.001392s
+  abertas 2000, fechadas pelo servidor 0
+  processo: running, saída 0
+- SIGTERM com 64 conexões em carga
+  parou em 313 ms
+  respostas {"200":32388} erros {"Connection refused (os error 111)":33716,"aborted due to deadline":64,"connection closed before message completed":1,"connection error":1,"error writing a body to connection":1,"operation was canceled":1} p99 5 ms, pior 17 ms
+  processo: exited, saída 0
+- 240 s a 20.000 req/s misturados
+  memória: início 0.8 MB
+  memória aos 60 s: 5.0 MB
+  memória aos 120 s: 5.1 MB
+  memória aos 180 s: 5.1 MB
+  respostas {"200":720000} erros {"aborted due to deadline":2} p99 1 ms, pior 6 ms
+  memória no fim: 5.0 MB
+  processo: running, saída 0
+      1 ouvindo na porta 8080

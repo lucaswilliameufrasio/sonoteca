@@ -1,0 +1,198 @@
+/// Backend de biblioteca musical: faixas, busca, histórico e registro de execuções.
+///
+/// `SHARDS` reatores dividem a porta. Rota com banco sai do reator e vai para um trabalhador, para
+/// uma consulta lenta não segurar as outras conexões. Com `WORKERS=0` a consulta roda no reator.
+namespace api
+
+priv const HEALTH: u32 = 1
+priv const TRACK: u32 = 2
+priv const ARTIST: u32 = 3
+priv const SEARCH: u32 = 4
+priv const HISTORY: u32 = 5
+priv const PLAY: u32 = 6
+priv const SAVE: u32 = 7
+
+@derive(std.Json, sql.Row)
+pub struct Track { id: i64, number: i64, title: str, artist: str, album: str, duration_ms: i64, codec: str, play_count: i64 }
+
+@derive(std.Json, sql.Row)
+pub struct Play { id: i64, track_id: i64, title: str, artist: str, played_at_ms: i64 }
+
+@derive(std.Json)
+pub struct NewTrack { path: str, title: str, artist: str, album: str, year: i64, number: i64, duration_ms: i64, codec: str }
+
+@derive(std.Json)
+pub struct Saved { id: i64 }
+
+@derive(std.Json)
+pub struct Counted { play_count: i64 }
+
+pub fn track(id: i64) -> Option<Track> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT t.id, t.number, t.title, a.name AS artist, l.title AS album, t.duration_ms, t.codec, t.play_count FROM tracks t JOIN albums l ON l.id = t.album_id JOIN artists a ON a.id = l.artist_id WHERE t.id = $id".query_opt<Track>()?
+}
+
+pub fn artist_tracks(id: i64) -> Vec<Track> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT t.id, t.number, t.title, a.name AS artist, l.title AS album, t.duration_ms, t.codec, t.play_count FROM artists a JOIN albums l ON l.artist_id = a.id JOIN tracks t ON t.album_id = l.id WHERE a.id = $id ORDER BY l.year, l.id, t.number LIMIT 200".query_as<Track>()?
+}
+
+/// Os curingas do LIKE em `text` valem como texto comum.
+pub fn search(text: str) -> Vec<Track> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT t.id, t.number, t.title, a.name AS artist, l.title AS album, t.duration_ms, t.codec, t.play_count FROM tracks t JOIN albums l ON l.id = t.album_id JOIN artists a ON a.id = l.artist_id WHERE t.title ILIKE '%' || replace(replace(replace($text, '\\', '\\\\'), '%', '\\%'), '_', '\\_') || '%' ORDER BY t.id LIMIT 50".query_as<Track>()?
+}
+
+pub fn history() -> Vec<Play> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT p.id, p.track_id, t.title, a.name AS artist, (extract(epoch FROM p.played_at) * 1000)::bigint AS played_at_ms FROM plays p JOIN tracks t ON t.id = p.track_id JOIN albums l ON l.id = t.album_id JOIN artists a ON a.id = l.artist_id ORDER BY p.id DESC LIMIT 50".query_as<Play>()?
+}
+
+/// Soma uma execução e guarda no histórico, na mesma instrução. `None` se a faixa não existe.
+pub fn play(id: i64) -> Option<Counted> needs { sql.Db } fails { sql.Error } {
+    let .Some(play_count) = sql"WITH t AS (UPDATE tracks SET play_count = play_count + 1 WHERE id = $id RETURNING id, play_count), p AS (INSERT INTO plays (track_id) SELECT id FROM t) SELECT play_count FROM t".scalar_opt<i64>()? else { return .None }
+    .Some(Counted { play_count })
+}
+
+/// Cria ou atualiza a faixa pelo caminho do arquivo, junto com artista e álbum.
+pub fn save(n: NewTrack) -> Saved needs { sql.Db } fails { sql.Error } {
+    let id = sql"WITH a AS (INSERT INTO artists (name) VALUES (${n.artist}) ON CONFLICT (name) DO UPDATE SET name = excluded.name RETURNING id), l AS (INSERT INTO albums (artist_id, title, year) SELECT id, ${n.album}, ${n.year} FROM a ON CONFLICT (artist_id, title) DO UPDATE SET year = excluded.year RETURNING id) INSERT INTO tracks (album_id, number, title, duration_ms, codec, path) SELECT id, ${n.number}, ${n.title}, ${n.duration_ms}, ${n.codec}, ${n.path} FROM l ON CONFLICT (path) DO UPDATE SET album_id = excluded.album_id, number = excluded.number, title = excluded.title, duration_ms = excluded.duration_ms, codec = excluded.codec RETURNING id".scalar<i64>()?
+    Saved { id }
+}
+
+priv fn empty(status: u16) -> http.Response { http.Response.text(status, "") }
+
+/// Responde uma rota que usa o banco.
+priv fn answer(route: u32, req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    if route == HISTORY { return http.Response.json(200, history()?) }
+    if route == SEARCH {
+        // O texto vai em `?q=`: `req.param` não decodifica `%XX`, e nome de música tem acento.
+        let raw = std.bytes.to_str(req.query()) catch { _ => return empty(400) }
+        let text = try { std.url.query_param(raw, "q")? } catch { _ => return empty(400) }
+        return http.Response.json(200, search(text)?)
+    }
+    if route == SAVE {
+        let n = req.json<NewTrack>() catch { _ => return empty(400) }
+        return http.Response.json(200, save(n)?)
+    }
+    let id = std.text.parse_i64(req.param(0) ?? "") catch { _ => return empty(400) }
+    if route == ARTIST { return http.Response.json(200, artist_tracks(id)?) }
+    if route == TRACK {
+        return match track(id)? { .Some(t) => http.Response.json(200, t), .None => empty(404) }
+    }
+    if route == PLAY {
+        return match play(id)? { .Some(c) => http.Response.json(200, c), .None => empty(404) }
+    }
+    empty(404)
+}
+
+priv fn guarded(route: u32, req: http.Request) -> http.Outcome needs { sql.Db, std.sys.Stdio } {
+    let r = try { answer(route, req)? } catch {
+        e => {
+            std.sys.Stdio.eprintln("erro no banco: $e")
+            empty(500)
+        }
+    }
+    http.Outcome.Reply(r)
+}
+
+/// `sql.Db` não atravessa threads: cada chamada monta o seu acesso sobre as mesmas conexões.
+pub layer Worker(db: sql.pg.Pool): http.WorkerHandler needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        provide { sql.pg.Pooled(db) } { guarded(meta.route_id, req) }
+    }
+}
+
+pub layer Routes: http.Exchange needs { sql.Db, std.sys.Stdio } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(http.Method.Get, "/healthz", HEALTH)?
+        b.add_with_plan(http.Method.Get, "/tracks/{id}", TRACK, http.BodyPlan.Worker {})?
+        b.add_with_plan(http.Method.Get, "/artists/{id}/tracks", ARTIST, http.BodyPlan.Worker {})?
+        b.add_with_plan(http.Method.Get, "/search", SEARCH, http.BodyPlan.Worker {})?
+        b.add_with_plan(http.Method.Get, "/history", HISTORY, http.BodyPlan.Worker {})?
+        b.add_with_plan(http.Method.Post, "/tracks/{id}/plays", PLAY, http.BodyPlan.Worker {})?
+        b.add_with_plan(http.Method.Post, "/tracks", SAVE, http.BodyPlan.Worker { max_bytes: .Some(16_384) })?
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if meta.route_id == HEALTH { return http.Outcome.Reply(http.Response.text(200, "ok")) }
+        if meta.route_id == http.NO_ROUTE { return http.Outcome.Reply(empty(meta.match_status)) }
+        guarded(meta.route_id, req)
+    }
+}
+
+priv fn setting(name: str, fallback: u64) -> u64 needs { std.sys.Env } {
+    let .Some(text) = std.sys.Env.var(name) else { return fallback }
+    std.text.parse_u64(text) ?? fallback
+}
+
+/// Um reator com os próprios trabalhadores. Quando `stop` dispara, para de aceitar conexões e espera
+/// as requisições abertas, até 5 s.
+priv fn shard(stop: std.sync.WaitFlag, db: sql.pg.Pool, workers: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.tasks.Tasks }
+    fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded }
+{
+    provide { Worker(db), http.SseHub.None, sql.pg.Pooled(db) } {
+        // Com `WORKERS=0` o conjunto existe, mas não é usado.
+        let pool = http.WorkerPool.new(http.WorkerConfig { offload: http.OffloadOptions { max_in_flight: 1_024 }, workers: std.num.max<u64>(workers, 1) })?
+        defer pool.release()
+        let (server, handle) = http.BoundServer.bind(http.ServerConfig { addr: http.ANY_ADDR, port: 8080, reuseport: true })?
+        defer handle.release()
+        scope {
+            let closer = fork {
+                let _ = stop.wait_cancel(.None)
+                handle.shutdown()
+            }
+            let run = fork { pool.run() }
+            defer {
+                pool.close()
+                std.tasks.Task.join_ok<()>(move run)
+                std.tasks.Task.join_ok<()>(move closer)
+            }
+            if workers == 0 {
+                provide { Routes, http.Ticker.None, http.WorkerLane.None, http.PipeLane.None } { server.run()? }
+            } else {
+                provide { Routes, http.Ticker.None, http.WorkerLane.FromPool(pool), http.PipeLane.None } { server.run()? }
+            }
+        }
+    }
+}
+
+/// Roda um reator até o fim e registra por que ele parou.
+priv fn run_shard(stop: std.sync.WaitFlag, db: sql.pg.Pool, workers: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.tasks.Tasks } {
+    try { shard(stop, db, workers)? } catch {
+        std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("reator parou: $kind"),
+        http.WorkerLimitExceeded { limit, .. } => std.sys.Stdio.eprintln("reator parou: no máximo $limit trabalhadores"),
+        _ => std.sys.Stdio.eprintln("reator parou: rotas em conflito"),
+    }
+}
+
+pub fn main() -> u8
+    needs { std.sys.Host }
+    fails { std.sys.IoError, sql.Error, pg.Error, http.RouteConflict, http.WorkerLimitExceeded }
+{
+    let .Some(url) = std.sys.Env.var("DATABASE_URL") else {
+        std.sys.Stdio.eprintln("defina DATABASE_URL")
+        return 2
+    }
+    // Antes de criar threads, para que nenhuma receba o sinal com a ação padrão.
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer signals.close() ?? ()
+    let stop = std.sync.WaitFlag.new()
+    defer stop.close()
+    let size = setting("DB_POOL", 16)
+    let shards = setting("SHARDS", 4)
+    let workers = setting("WORKERS", 4)
+    let config = sql.pg.PoolConfig.from_pg(pg.Config.from_url(url)?)
+    config.max_size = size
+    config.min_idle = size
+    let pool = sql.pg.Pool.open(config)?
+    defer pool.close()
+    let _ = pool.warmup()?
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        std.sys.Stdio.eprintln("ouvindo na porta 8080: $shards reatores, $workers trabalhadores em cada, limite ${http.WorkerPool.max_workers()}")
+        scope {
+            let all: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            for _ in 0..shards { all.push_linear(fork { run_shard(stop, pool, workers) }) }
+            let _ = try std.sys.Signals.wait(signals, .None)
+            stop.notify_all()
+            for t in move all { std.tasks.Task.join_ok<()>(move t) }
+        }
+    }
+    0
+}
