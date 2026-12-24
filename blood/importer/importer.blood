@@ -1,0 +1,143 @@
+/// Importador: percorre uma pasta, lê as etiquetas com o `ffprobe` e envia cada faixa ao backend.
+///
+/// Uso: `importer PASTA`. O backend fica em `SONOTECA_URL` (padrão `http://127.0.0.1:8080`). Rodar de
+/// novo atualiza as faixas pelo caminho do arquivo, sem repetir. Nada é apagado, nem no disco.
+namespace importer
+
+priv const AUDIO: [str; 10] = ["flac", "mp3", "opus", "ogg", "m4a", "aac", "wav", "wv", "ape", "aiff"]
+priv const BATCH: u64 = 64
+priv const WIDTH: u64 = 8
+
+@derive(Eq, Show, std.Json)
+pub struct Track { path: str, title: str, artist: str, album: str, year: i64, number: i64, duration_ms: i64, codec: str }
+
+pub fn is_audio(path: str) -> bool {
+    let ext = std.path.extension(path) catch { _ => return false }
+    for known in AUDIO {
+        if std.text.eq_ignore_ascii_case(ext, known) { return true }
+    }
+    false
+}
+
+/// Primeiro valor de `key` na saída `chave=valor` do ffprobe. Maiúsculas não importam: FLAC grava
+/// `ARTIST` e MP3 grava `artist`. Valor vazio conta como ausente.
+pub fn value(output: str, key: str) -> Option<str> {
+    for line in std.text.lines(output) {
+        let pair = std.text.split_once(line, "=") catch { _ => continue }
+        if !std.text.eq_ignore_ascii_case(pair.before, key) { continue }
+        let found = std.text.trim(pair.after)
+        if found != "" { return .Some(found) }
+    }
+    .None
+}
+
+/// Número do começo do texto: `3/12` dá 3 e `2024-05-01` dá 2024. Sem número, dá 0.
+pub fn leading_number(text: str) -> i64 {
+    let n: i64 = 0
+    let digits: i64 = 0
+    for i in 0..text.len {
+        let b = text.byte(i)
+        if b < 48 || b > 57 || digits == 9 { break }
+        n = n * 10 + (b.to_i64() - 48)
+        digits += 1
+    }
+    n
+}
+
+/// `61.25` segundos em milissegundos, sem passar por ponto flutuante.
+pub fn milliseconds(seconds: str) -> i64 {
+    let whole = leading_number(seconds) * 1_000
+    let pair = std.text.split_once(seconds, ".") catch { _ => return whole }
+    let scale: i64 = 100
+    let part: i64 = 0
+    for i in 0..pair.after.len {
+        let b = pair.after.byte(i)
+        if b < 48 || b > 57 || scale == 0 { break }
+        part += (b.to_i64() - 48) * scale
+        scale = scale / 10
+    }
+    whole + part
+}
+
+/// Monta a faixa. Sem etiqueta, o título é o nome do arquivo e o álbum é o nome da pasta. `None` se o
+/// arquivo não tem áudio.
+pub fn track(path: str, output: str) -> Option<Track> {
+    let .Some(codec) = value(output, "codec_name") else { return .None }
+    let file = std.path.file_name(path) ?? path
+    let ext = std.path.extension(path) ?? ""
+    let stem = if ext == "" { file.clone() } else { file[0..file.len - ext.len - 1].clone() }
+    let folder = std.path.file_name(std.path.parent(path) ?? "") ?? "Sem álbum"
+    .Some(Track {
+        path: path.clone(),
+        title: value(output, "TAG:title") ?? stem,
+        artist: value(output, "TAG:album_artist") ?? value(output, "TAG:albumartist") ?? value(output, "TAG:artist") ?? "Artista desconhecido",
+        album: value(output, "TAG:album") ?? folder,
+        year: leading_number(value(output, "TAG:date") ?? value(output, "TAG:year") ?? ""),
+        number: leading_number(value(output, "TAG:track") ?? value(output, "TAG:tracknumber") ?? ""),
+        duration_ms: milliseconds(value(output, "duration") ?? ""),
+        codec,
+    })
+}
+
+/// `file:` impede que um nome de arquivo seja lido como opção ou como endereço de rede.
+priv fn probe(path: str) -> std.sys.Command {
+    // `argv_command` descarta a saída padrão, e é nela que o ffprobe responde.
+    let cmd = std.sys.argv_command(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "format=duration:format_tags:stream=codec_name:stream_tags", "-of", "default=noprint_wrappers=1", "file:$path"])
+    cmd.stdout = std.sys.Stream.Capture
+    cmd.timeout_ns = 20_000_000_000
+    cmd
+}
+
+/// Código da resposta. Falha quando o backend não responde.
+pub fn send(url: str, t: Track) -> u16 needs { http.Client } fails { http.ClientError } {
+    http.Client.execute(http.ClientRequest.post("$url/tracks").with_json(t))?.status
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    // O backend roda no próprio computador, sem TLS.
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        let .Some(root) = std.sys.Env.arg(0) else {
+            std.sys.Stdio.eprintln("uso: importer PASTA")
+            return 2
+        }
+        let url = std.sys.Env.var("SONOTECA_URL") ?? "http://127.0.0.1:8080"
+        let report = std.fs_ops.walk_dir_report(std.path.join(std.sys.Env.var("PWD") ?? "", root))?
+        for dir in report.skipped { std.sys.Stdio.eprintln("não consegui abrir a pasta: $dir") }
+        let files: Vec<str> = []
+        for e in report.entries {
+            if !e.is_dir && is_audio(e.path) { files.push(e.path.clone()) }
+        }
+        let saved: u64 = 0
+        let failed: u64 = 0
+        let at: u64 = 0
+        while at < files.len() {
+            let end = std.num.min<u64>(at + BATCH, files.len())
+            let commands: Vec<std.sys.Command> = []
+            for i in at..end { commands.push(probe(files[i])) }
+            let outputs = std.sys.run_batch(commands, WIDTH)?
+            for i in at..end {
+                match track(files[i], outputs[i - at].stdout) {
+                    .Some(t) => {
+                        let status = send(url, t) catch {
+                            e => {
+                                std.sys.Stdio.eprintln("sem resposta do backend em $url: $e")
+                                return 1
+                            }
+                        }
+                        if status == 200 { saved += 1 } else {
+                            failed += 1
+                            std.sys.Stdio.eprintln("o backend recusou ($status): ${files[i]}")
+                        }
+                    },
+                    .None => {
+                        failed += 1
+                        std.sys.Stdio.eprintln("sem áudio legível: ${files[i]}")
+                    },
+                }
+            }
+            at = end
+        }
+        std.sys.Stdio.write_out("$saved faixas na biblioteca, $failed com problema\n")?
+        if failed == 0 { 0 } else { 1 }
+    }
+}

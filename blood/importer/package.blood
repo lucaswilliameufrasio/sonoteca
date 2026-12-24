@@ -1,0 +1,8 @@
+/// Lê uma pasta de músicas e envia as faixas para o backend.
+Package {
+    name: "importer"
+    entry: "importer.main"
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

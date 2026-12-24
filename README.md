@@ -49,6 +49,21 @@ node bench/report.mjs > bench/RESULTADO.md
 bench/chaos.sh 240       # banco caindo, clientes parados, desligamento, carga longa
 ```
 
+## Importar músicas
+
+Com o backend no ar e o `ffprobe` instalado:
+
+```console
+$ SONOTECA_URL=http://127.0.0.1:8080 out/importer ~/Músicas
+sem áudio legível: /home/voce/Músicas/quebrada.mp3
+4 faixas na biblioteca, 1 com problema
+```
+
+- Rodar de novo atualiza as faixas pelo caminho do arquivo, sem repetir.
+- Sem etiqueta, o título é o nome do arquivo e o álbum é o nome da pasta.
+- Arquivo apagado do disco continua na biblioteca por enquanto.
+- Em coletânea, vale o artista do álbum; o artista de cada faixa ainda não é guardado.
+
 ## Medição
 
 Tabelas completas em [bench/RESULTADO.md](bench/RESULTADO.md); testes de falha em

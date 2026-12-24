@@ -1,0 +1,25 @@
+namespace importer
+
+test "etiquetas em maiúsculas e número com total" {
+    let out = "codec_name=flac\nTAG:ARTIST=Lia Farol\nTAG:TITLE=Sal = mar\nTAG:track=3/12\nTAG:DATE=2024-05-01\nduration=61.250000\n"
+    let .Some(t) = track("/m/Maré/03.flac", out) else { assert false; return }
+    assert t == Track { path: "/m/Maré/03.flac", title: "Sal = mar", artist: "Lia Farol", album: "Maré", year: 2024, number: 3, duration_ms: 61_250, codec: "flac" }
+}
+
+test "sem etiquetas usa o nome do arquivo e da pasta" {
+    let .Some(t) = track("/m/Baixadas/Canção [abc].opus", "codec_name=opus\nduration=N/A\n") else { assert false; return }
+    assert t.title == "Canção [abc]"
+    assert t.album == "Baixadas"
+    assert t.artist == "Artista desconhecido"
+    assert t.duration_ms == 0
+}
+
+test "arquivo sem áudio não vira faixa" {
+    assert track("/m/a.mp3", "") == .None
+}
+
+test "só extensões de áudio" {
+    assert is_audio("/m/a.FLAC")
+    assert !is_audio("/m/capa.jpg")
+    assert !is_audio("/m/flac")
+}
