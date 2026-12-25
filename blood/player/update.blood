@@ -1,0 +1,428 @@
+/// O que cada clique e cada aviso do `mpv` mudam no estado.
+namespace player
+
+// ---------------------------------------------------------------- mpv
+
+/// Respostas do `mpv` que interessam, pelo número que mandamos no pedido.
+priv const R_LOAD: i64 = 5
+priv const R_POS: i64 = 9
+
+priv fn mpv(mut s: State, line: str) { s.todo.push(Do.Mpv { line: line.clone() }) }
+
+/// Enviado uma vez, assim que a conexão abre.
+pub fn hello(volume: i64) -> Vec<str> {
+    [
+        "{\"command\":[\"observe_property\",2,\"playlist-pos\"]}",
+        "{\"command\":[\"observe_property\",3,\"idle-active\"]}",
+        "{\"command\":[\"set_property\",\"volume\",$volume]}",
+    ]
+}
+
+pub fn ask_position() -> str { "{\"command\":[\"get_property\",\"time-pos\"],\"request_id\":$R_POS}" }
+
+priv fn load_line(path: str, mode: str) -> str {
+    let id = if mode == "replace" { R_LOAD } else { 0 }
+    "{\"command\":[\"loadfile\",${std.json.encode(path)},\"$mode\"],\"request_id\":$id}"
+}
+
+priv fn path_of(s: State, at: u64) -> Option<str> {
+    if at >= s.queue.len() { return .None }
+    let .Some(t) = s.by_id.get_cloned(s.queue[at]) else { return .None }
+    .Some(s.tracks[t].path.clone())
+}
+
+/// O que toca quando a faixa atual acaba sozinha.
+pub fn State.following(s: State) -> Option<u64> {
+    if s.queue.len() == 0 { return .None }
+    if s.repeat is .One { return .Some(s.at) }
+    if s.at + 1 < s.queue.len() { return .Some(s.at + 1) }
+    if s.repeat is .All { .Some(0) } else { .None }
+}
+
+/// A próxima faixa já fica aberta no `mpv`, para a troca não ter silêncio.
+priv fn append_next(mut s: State) {
+    if s.following() is .Some(n) && path_of(s, n) is .Some(p) { mpv(mut s, load_line(p, "append")) }
+}
+
+/// Fila, aleatório ou repetição mudou: refaz só a próxima.
+priv fn sync_next(mut s: State) {
+    s.todo.push(Do.Remember)
+    if !s.loaded { return }
+    mpv(mut s, "{\"command\":[\"playlist-clear\"]}")
+    append_next(mut s)
+}
+
+priv fn new_current(mut s: State) {
+    s.pos_ms = 0
+    s.counted = false
+    s.drag = .None
+    s.todo.push(Do.Remember)
+    s.details()
+}
+
+/// Pede onda e letra da faixa atual, se ainda não são dela.
+pub fn State.details(mut s: State) {
+    let .Some(t) = s.current() else { return }
+    let id = s.tracks[t].id
+    let path = s.tracks[t].path.clone()
+    if s.wave_of != id {
+        s.wave.clear()
+        s.wave_of = id
+        s.todo.push(Do.Wave { id, path: path.clone() })
+    }
+    if s.verses_of != id {
+        s.verses.clear()
+        s.verses_of = id
+        s.todo.push(Do.Lyrics { id, path })
+    }
+}
+
+/// Abre e toca `queue[at]`.
+priv fn start(mut s: State, resume_ms: i64 = 0) {
+    let .Some(p) = path_of(s, s.at) else { return }
+    new_current(mut s)
+    s.pos_ms = resume_ms
+    s.resume_ms = resume_ms
+    s.waiting += 1
+    s.loaded = true
+    s.playing = true
+    mpv(mut s, load_line(p, "replace"))
+    mpv(mut s, "{\"command\":[\"set_property\",\"pause\",false]}")
+    append_next(mut s)
+}
+
+priv fn stop(mut s: State) {
+    s.playing = false
+    s.loaded = false
+    s.pos_ms = 0
+}
+
+/// O processo do `mpv` acabou.
+pub fn State.mpv_gone(mut s: State, why: str) {
+    let at = s.pos_ms
+    stop(mut s)
+    s.pos_ms = at
+    s.waiting = 0
+    s.toast = why.clone()
+}
+
+/// Uma linha recebida do `mpv`.
+pub fn State.heard(mut s: State, line: str) {
+    let v = std.json.decode<std.json.Value>(line) catch { _ => return }
+    let event = v.text("event")
+    if event == "" {
+        let id = v.number("request_id") ?? 0.0
+        if id == R_LOAD.to_f64() && s.waiting > 0 { s.waiting -= 1 }
+        if id == R_POS.to_f64() && s.waiting == 0 && s.resume_ms == 0 && v.number("data") is .Some(sec) { moved(mut s, (sec * 1_000.0).to_i64()) }
+        return
+    }
+    if event == "file-loaded" && s.resume_ms > 0 {
+        let sec = s.resume_ms.to_f64() / 1_000.0
+        s.resume_ms = 0
+        mpv(mut s, "{\"command\":[\"seek\",$sec,\"absolute\"]}")
+    }
+    if event == "end-file" && v.text("reason") == "error" && s.waiting == 0 {
+        if s.current() is .Some(t) { s.toast = "Não consegui tocar ${s.tracks[t].title}. O arquivo ainda existe?" }
+    }
+    if event != "property-change" || s.waiting > 0 { return }
+    let name = v.text("name")
+    // A lista do mpv tem a atual e a próxima; posição 1 quer dizer que a atual acabou.
+    if name == "playlist-pos" && v.number("data") == .Some(1.0) && s.following() is .Some(n) {
+        s.at = n
+        mpv(mut s, "{\"command\":[\"playlist-remove\",0]}")
+        new_current(mut s)
+        append_next(mut s)
+    }
+    if name == "idle-active" && v.flag("data") && s.loaded { stop(mut s) }
+}
+
+priv fn std.json.Value.text(v: std.json.Value, key: str) -> str {
+    let x = v.get(key) catch { _ => return "" }
+    if x is .Str(t) { t.clone() } else { "" }
+}
+priv fn std.json.Value.number(v: std.json.Value, key: str) -> Option<f64> {
+    let x = v.get(key) catch { _ => return .None }
+    x.as_f64()
+}
+priv fn std.json.Value.flag(v: std.json.Value, key: str) -> bool {
+    let x = v.get(key) catch { _ => return false }
+    x is .Bool(b) && b
+}
+
+pub const TICK_MS: i64 = 250
+
+/// O relógio da tela anda sozinho e confere com o `mpv` a cada 2 segundos. Perguntar toda vez
+/// custava dois desenhos a mais por pergunta.
+priv fn tick(mut s: State) {
+    s.ticks += 1
+    if s.ticks % 8 == 0 { mpv(mut s, ask_position()) }
+    if !s.playing || !s.loaded || s.waiting > 0 { return }
+    let .Some(t) = s.current() else { return }
+    let next = std.num.min<i64>(s.pos_ms + TICK_MS, s.tracks[t].duration_ms)
+    moved(mut s, next)
+}
+
+/// Conta como ouvida depois da metade ou de 4 minutos, o que vier antes.
+priv fn moved(mut s: State, ms: i64) {
+    s.pos_ms = ms
+    let .Some(t) = s.current() else { return }
+    let enough = std.num.min<i64>(s.tracks[t].duration_ms / 2, 240_000)
+    if s.counted || enough <= 0 || ms < enough { return }
+    s.counted = true
+    s.tracks[t].play_count += 1
+    if s.tracks[t].play_count == 1 { s.played += 1 }
+    s.tracks[t].last_played_ms = s.now_ms
+    s.albums[s.tracks[t].album].last_played_ms = s.now_ms
+    s.todo.push(Do.Played { id: s.tracks[t].id })
+}
+
+// ---------------------------------------------------------------- fila
+
+priv fn random(mut s: State, below: u64) -> u64 {
+    s.seed = s.seed ^ (s.seed << 13)
+    s.seed = s.seed ^ (s.seed >> 7)
+    s.seed = s.seed ^ (s.seed << 17)
+    (s.seed >> 11) % below
+}
+
+/// Embaralha tudo depois de `from`.
+priv fn mix_after(mut s: State, from: u64) {
+    let i = s.queue.len()
+    while i > from + 2 {
+        i -= 1
+        let j = from + 1 + random(mut s, i - from)
+        s.queue.swap(i, j)
+    }
+}
+
+/// Toca `ids` a partir da posição `at`.
+pub fn State.play(mut s: State, move ids: Vec<i64>, at: u64) {
+    if at >= ids.len() { return }
+    s.base = ids.clone()
+    s.queue = move ids
+    s.at = at
+    if s.shuffle {
+        s.queue.swap(0, at)
+        s.at = 0
+        mix_after(mut s, 0)
+    }
+    start(mut s)
+}
+
+priv fn item_ids(s: State) -> Vec<i64> { [s.tracks[i].id for i in s.items] }
+
+pub fn State.album_ids(s: State, id: i64) -> Vec<i64> {
+    let .Some(a) = s.album_by_id.get_cloned(id) else { return [] }
+    [s.tracks[i].id for i in s.albums[a].first..s.albums[a].first + s.albums[a].count]
+}
+
+pub fn State.tile_ids(s: State, t: Tile) -> Vec<i64> {
+    match t {
+        .Album(a) => s.album_ids(s.albums[a].id),
+        .List(id) => if s.playlist(id) is .Some(p) { [t for t in s.playlists[p].tracks if s.by_id.contains(t)] } else { [] },
+        .Liked => [t.id for t in s.tracks if t.liked],
+        .Auto(a) => [s.tracks[i].id for i in s.auto(a)],
+    }
+}
+
+/// Muda de faixa. Pausado, continua pausado só se nada estava aberto.
+priv fn jump(mut s: State, at: u64) {
+    if at >= s.queue.len() { return }
+    s.at = at
+    start(mut s)
+}
+
+priv fn insert(mut s: State, id: i64, at: u64) {
+    if s.queue.len() == 0 { s.play([id], 0); return }
+    let _ = try s.queue.insert(std.num.min<u64>(at, s.queue.len()), id)
+    s.base.push(id)
+    sync_next(mut s)
+}
+
+priv fn seek(mut s: State, ms: i64) {
+    s.pos_ms = if ms < 0 { 0 } else { ms }
+    if !s.loaded { s.resume_ms = s.pos_ms; return }
+    let sec = s.pos_ms.to_f64() / 1_000.0
+    mpv(mut s, "{\"command\":[\"seek\",$sec,\"absolute\"]}")
+}
+
+priv fn set_volume(mut s: State) {
+    let v = if s.muted { 0 } else { s.volume }
+    mpv(mut s, "{\"command\":[\"set_property\",\"volume\",$v]}")
+    s.todo.push(Do.Remember)
+}
+
+// ---------------------------------------------------------------- navegação
+
+priv fn go(mut s: State, page: Page) {
+    s.full = false
+    if s.page != page {
+        s.back.push(Place { page: s.page, scroll: s.scroll })
+        if s.back.len() > 50 { let _ = try s.back.remove(0) }
+    }
+    s.page = page
+    s.scroll = 0.0
+    if !(page is .Search) { s.query = "" }
+    s.refresh()
+}
+
+priv fn scroll_to(mut s: State, y: f32) {
+    let max = s.max_scroll()
+    s.scroll = if y < 0.0 { 0.0 } else if y > max { max } else { y }
+}
+
+priv fn save_list(mut s: State, p: u64) {
+    s.todo.push(Do.SaveList { id: s.playlists[p].id, name: s.playlists[p].name.clone(), tracks: s.playlists[p].tracks.clone() })
+}
+
+priv fn confirm(mut s: State) {
+    let .Some(d) = std.mem.replace(mut s.dialog, .None) else { return }
+    let name = std.text.trim(d.text)
+    match d.ask {
+        .NewList { track } => {
+            if name == "" { s.dialog = .Some(move d); return }
+            let tracks: Vec<i64> = if track == 0 { [] } else { [track] }
+            s.todo.push(Do.SaveList { id: 0, name, tracks })
+        },
+        .Rename { list } => {
+            if name == "" { s.dialog = .Some(move d); return }
+            if s.playlist(list) is .Some(p) { s.playlists[p].name = name; save_list(mut s, p) }
+        },
+        .Delete { list } => {
+            if s.playlist(list) is .Some(p) { let _ = try s.playlists.remove(p) }
+            s.back = [b for b in s.back if b.page != Page.List(list)]
+            s.todo.push(Do.DropList { id: list })
+            if s.page == Page.List(list) { s.page = .Home; s.scroll = 0.0 }
+            s.refresh()
+        },
+    }
+}
+
+pub fn State.update(mut s: State, move msg: Msg) {
+    // Qualquer escolha fecha o menu. O que vem do relógio, da janela e do mpv não conta como escolha.
+    let passive = msg is .Tick | .Wake | .Heard | .Hush | .Size(_, _) | .OpenMenu(_)
+    if !passive { s.menu = .None }
+    match move msg {
+        .Go(p) => go(mut s, p),
+        .Back => if s.back.len() > 0 {
+            let place = s.back[s.back.len() - 1]
+            s.back.truncate(s.back.len() - 1)
+            s.page = place.page
+            s.refresh()
+            scroll_to(mut s, place.scroll)
+        },
+        .Query(q) => {
+            if q != "" && !(s.page is .Search) { go(mut s, .Search) }
+            s.query = move q
+            if s.page is .Search { s.scroll = 0.0; s.refresh() }
+        },
+        .Typing(on) => s.typing = on,
+        .SearchKey => s.full = false,
+        .Scroll(dy) => { let y = s.scroll + dy; scroll_to(mut s, y) },
+        .ScrollTo(y) => scroll_to(mut s, y),
+        .Size(w, h) => if w != s.w || h != s.h { s.w = w; s.h = h; s.refresh() },
+        .Toggle => {
+            if !s.loaded { let at = s.pos_ms; start(mut s, at); return }
+            s.playing = !s.playing
+            mpv(mut s, "{\"command\":[\"set_property\",\"pause\",${!s.playing}]}")
+        },
+        .Next => {
+            let at = if s.at + 1 < s.queue.len() { s.at + 1 } else if s.repeat is .Off { return } else { 0 }
+            jump(mut s, at)
+        },
+        .Prev => if s.pos_ms > 3_000 || s.at == 0 { seek(mut s, 0) } else { let at = s.at - 1; jump(mut s, at) },
+        .PlayItem(i) => { let ids = item_ids(s); s.play(move ids, i) },
+        .PlayAll => { let ids = item_ids(s); s.play(move ids, 0) },
+        .ShuffleAll => {
+            let ids = item_ids(s)
+            if ids.len() == 0 { return }
+            s.shuffle = true
+            let n = ids.len()
+            let at = random(mut s, n)
+            s.play(move ids, at)
+        },
+        .PlayAlbum(id) => { let ids = s.album_ids(id); s.play(move ids, 0) },
+        .PlayTile(t) => { let ids = s.tile_ids(t); s.play(move ids, 0) },
+        .Jump(i) => jump(mut s, i),
+        .Unqueue(i) => if i != s.at && i < s.queue.len() {
+            let id = s.queue[i]
+            let _ = try s.queue.remove(i)
+            if i < s.at { s.at -= 1 }
+            for b in 0..s.base.len() { if s.base[b] == id { let _ = try s.base.remove(b); break } }
+            sync_next(mut s)
+        },
+        .Shuffle => {
+            s.shuffle = !s.shuffle
+            if s.shuffle {
+                let from = s.at
+                mix_after(mut s, from)
+            } else if s.current_id() is .Some(id) {
+                s.queue = s.base.clone()
+                s.at = 0
+                for i in 0..s.queue.len() { if s.queue[i] == id { s.at = i; break } }
+            }
+            sync_next(mut s)
+        },
+        .Repeat => {
+            s.repeat = match s.repeat { .Off => .All, .All => .One, .One => .Off }
+            sync_next(mut s)
+        },
+        .Like(id) => if s.by_id.get_cloned(id) is .Some(t) {
+            s.tracks[t].liked = !s.tracks[t].liked
+            s.todo.push(Do.Like { id, on: s.tracks[t].liked })
+            // Em Curtidas a linha fica até sair da página, para dar tempo de desfazer.
+        },
+        .Drag(f) => s.drag = .Some(f),
+        .Seek(f) => {
+            s.drag = .None
+            if s.current() is .Some(t) { let ms = (f.to_f64() * s.tracks[t].duration_ms.to_f64()).to_i64(); seek(mut s, ms) }
+        },
+        .SeekMs(ms) => seek(mut s, ms),
+        .Volume(f) => {
+            s.volume = (f * 100.0 + 0.5).to_i64()
+            s.muted = false
+            set_volume(mut s)
+        },
+        .Mute => { s.muted = !s.muted; set_volume(mut s) },
+        .Side(lyrics) => s.lyrics_side = lyrics,
+        .Full(on) => s.full = on && s.queue.len() > 0,
+        .Theme => { s.dark = !s.dark; s.todo.push(Do.Remember) },
+        .OpenMenu(m) => s.menu = .Some(m),
+        .PlayNext(id) => { let at = s.at + 1; insert(mut s, id, at) },
+        .Enqueue(id) => { let at = s.queue.len(); insert(mut s, id, at) },
+        .AddTo { list, track } => if s.playlist(list) is .Some(p) {
+            s.playlists[p].tracks.push(track)
+            save_list(mut s, p)
+            s.toast = "Adicionada a ${s.playlists[p].name}"
+        },
+        .TakeOut { list, item } => if s.playlist(list) is .Some(p) && item < s.items.len() {
+            let id = s.tracks[s.items[item]].id
+            // A lista pode ter faixa repetida: tira a que está nesta linha.
+            let same: u64 = 0
+            for i in 0..item { if s.items[i] == s.items[item] { same += 1 } }
+            for i in 0..s.playlists[p].tracks.len() {
+                if s.playlists[p].tracks[i] != id { continue }
+                if same == 0 { let _ = try s.playlists[p].tracks.remove(i); break }
+                same -= 1
+            }
+            save_list(mut s, p)
+            s.refresh()
+        },
+        .Open(ask) => {
+            let text = if ask is .Rename { list } && s.playlist(list) is .Some(p) { s.playlists[p].name.clone() } else { "" }
+            s.dialog = .Some(Dialog { ask, text })
+        },
+        .DialogText(t) => if s.dialog is .Some(d) { s.dialog = .Some(Dialog { ask: d.ask, text: move t }) },
+        .Confirm => confirm(mut s),
+        .Close => {
+            if s.dialog is .Some(_) { s.dialog = .None } else { s.full = false }
+        },
+        .Sorted(o) => { s.sort = o; s.refresh() },
+        .Import => if !s.importing { s.importing = true; s.todo.push(Do.Import) },
+        .Retry => { s.library = .Waiting; s.todo.push(Do.Load) },
+        .Hush => s.toast = "",
+        .Dismiss => {},
+        .Tick => tick(mut s),
+        .Wake | .Heard => {},
+    }
+}

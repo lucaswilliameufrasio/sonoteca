@@ -1,0 +1,693 @@
+/// O estado do player e as regras dele. Nada aqui toca em disco, rede ou janela: quem precisa disso
+/// recebe um `Do` em `State.todo`, e o laço principal executa.
+namespace player
+
+pub struct Track {
+    id: i64
+    /// Posição do álbum em `State.albums`.
+    album: u64
+    number: i64
+    title: str
+    artist: str
+    /// O artista da faixa é outro que não o do álbum, como em coletânea.
+    guest: bool
+    duration_ms: i64
+    codec: str
+    path: str
+    play_count: i64
+    liked: bool
+    added_ms: i64
+    last_played_ms: i64
+    /// Título, artista e álbum em minúsculas e sem acento, para a busca.
+    key: str
+}
+
+/// As faixas do álbum são `tracks[first .. first + count]`.
+pub struct Album { id: i64, title: str, artist: str, year: i64, has_cover: bool, first: u64 = 0, count: u64 = 0, added_ms: i64 = 0, last_played_ms: i64 = 0, duration_ms: i64 = 0, key: str = "" }
+
+pub struct Artist { name: str, albums: Vec<u64>, tracks: u64 = 0, plays: i64 = 0, key: str = "" }
+
+@derive(std.Json)
+pub struct Playlist { id: i64, name: str, tracks: Vec<i64> }
+
+/// Listas que se montam sozinhas.
+@derive(Copy, Eq, Show)
+pub enum Auto { Most, Month, Never }
+
+@derive(Copy, Eq, Show)
+pub enum Page { Home, Albums, Artists, Songs, Liked, Album(i64), Artist(u64), List(i64), Auto(Auto), Search }
+
+@derive(Copy, Eq, Show)
+pub enum Sort { Artist, Recent, Year }
+
+@derive(Copy, Eq, Show)
+pub enum Repeat { Off, All, One }
+
+@derive(Copy, Eq, Show)
+pub enum Card { Album(u64), Artist(u64) }
+
+@derive(Copy, Eq, Show)
+pub enum Tile { Album(u64), Liked, List(i64), Auto(Auto) }
+
+@derive(Copy, Eq, Show)
+pub enum LineKind { Hero, Actions, Head, Track, Cards, Title, Empty }
+
+/// Uma linha da página: `at` é a posição em `items` (faixa), `cards` (cartões) ou `titles` (título).
+@derive(Copy, Eq, Show)
+pub struct Line { kind: LineKind, at: u64 = 0, n: u64 = 0, y: f32 = 0.0, h: f32 }
+
+@derive(Copy)
+pub struct Place { page: Page, scroll: f32 }
+
+pub struct Verse { ms: i64, text: str }
+
+@derive(Copy, Eq, Show)
+pub enum Library { Waiting, Ready, Offline }
+
+@derive(Copy)
+pub struct Menu { track: i64, item: u64, x: f32, y: f32 }
+
+@derive(Copy, Eq)
+pub enum Ask { NewList { track: i64 }, Rename { list: i64 }, Delete { list: i64 } }
+
+pub struct Dialog { ask: Ask, text: str }
+
+@derive(Copy)
+pub struct Cover { small: ui.ImageId = ui.ImageId.none(), big: ui.ImageId = ui.ImageId.none(), tint: u32 = 0x2a2c31, used: u64 = 0 }
+
+/// O que o laço principal faz pelo estado.
+pub enum Do {
+    Load
+    Import
+    Played { id: i64 }
+    Like { id: i64, on: bool }
+    SaveList { id: i64, name: str, tracks: Vec<i64> }
+    DropList { id: i64 }
+    Wave { id: i64, path: str }
+    Lyrics { id: i64, path: str }
+    Mpv { line: str }
+    Remember
+}
+
+pub enum Msg {
+    Go(Page), Back, Query(str), Typing(bool), Scroll(f32), ScrollTo(f32), Size(f32, f32)
+    Toggle, Next, Prev, PlayItem(u64), PlayAll, ShuffleAll, PlayAlbum(i64), PlayTile(Tile), Jump(u64), Unqueue(u64)
+    Shuffle, Repeat, Like(i64), Drag(f32), Seek(f32), SeekMs(i64), Volume(f32), Mute
+    Side(bool), Full(bool), Theme, OpenMenu(Menu), PlayNext(i64), Enqueue(i64), AddTo { list: i64, track: i64 }, TakeOut { list: i64, item: u64 }
+    Open(Ask), DialogText(str), Confirm, Close, Sorted(Sort), Import, Retry, Tick, Wake, Heard, Hush, Dismiss, SearchKey
+}
+
+pub struct State {
+    tracks: Vec<Track> = []
+    albums: Vec<Album> = []
+    artists: Vec<Artist> = []
+    playlists: Vec<Playlist> = []
+    /// Quantas já tocaram e quantas entraram nos últimos 30 dias.
+    played: u64 = 0
+    recent: u64 = 0
+    by_id: Map<i64, u64> = Map.new<i64, u64>()
+    album_by_id: Map<i64, u64> = Map.new<i64, u64>()
+    library: Library = .Waiting
+
+    page: Page = .Home
+    back: Vec<Place> = []
+    query: str = ""
+    typing: bool = false
+    sort: Sort = .Artist
+    items: Vec<u64> = []
+    cards: Vec<Card> = []
+    tiles: Vec<Tile> = []
+    titles: Vec<str> = []
+    lines: Vec<Line> = []
+    scroll: f32 = 0.0
+    w: f32 = 1440.0
+    h: f32 = 900.0
+
+    /// Ids na ordem de tocar, e na ordem em que entraram, para desfazer o aleatório.
+    queue: Vec<i64> = []
+    base: Vec<i64> = []
+    at: u64 = 0
+    shuffle: bool = false
+    repeat: Repeat = .Off
+    playing: bool = false
+    /// O `mpv` está com a faixa atual aberta.
+    loaded: bool = false
+    pos_ms: i64 = 0
+    /// Onde retomar assim que o arquivo abrir.
+    resume_ms: i64 = 0
+    counted: bool = false
+    ticks: u64 = 0
+    /// Trocas de faixa enviadas e ainda sem resposta. Avisos do `mpv` sobre a lista antiga são ignorados.
+    waiting: u64 = 0
+    drag: Option<f32> = .None
+    volume: i64 = 80
+    muted: bool = false
+    seed: u64 = 88172645463325252
+
+    lyrics_side: bool = false
+    full: bool = false
+    dark: bool = true
+    menu: Option<Menu> = .None
+    dialog: Option<Dialog> = .None
+    toast: str = ""
+    importing: bool = false
+    /// A leitura foi pedida pelo app ao abrir: só avisa se algo mudou.
+    quiet: bool = false
+    /// Pasta das músicas, mostrada quando a biblioteca está vazia.
+    folder: str = ""
+    hour: u64 = 20
+    now_ms: i64 = 0
+
+    covers: Map<i64, Cover> = Map.new<i64, Cover>()
+    wave: Vec<u8> = []
+    wave_of: i64 = 0
+    verses: Vec<Verse> = []
+    verses_of: i64 = 0
+    todo: Vec<Do> = []
+}
+
+// ---------------------------------------------------------------- texto
+
+/// Minúsculas e sem acento: `São João` vira `sao joao`.
+pub fn fold(text: str) -> str {
+    let out = ""
+    for c in std.text.chars(text) {
+        let low = std.text.fold_char(c)
+        // Letras acentuadas do português e vizinhos ficam todas em U+00E0 a U+00FC.
+        let plain: u32 = if low >= 0xe0 && low <= 0xe5 { 0x61 } else if low == 0xe7 { 0x63 } else if low >= 0xe8 && low <= 0xeb { 0x65 } else if low >= 0xec && low <= 0xef { 0x69 } else if low == 0xf1 { 0x6e } else if low >= 0xf2 && low <= 0xf6 { 0x6f } else if low >= 0xf9 && low <= 0xfc { 0x75 } else { low }
+        std.text.push_char(mut out, std.text.Char(plain))
+    }
+    out
+}
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// `3:05` ou `1:02:09`.
+pub fn clock(ms: i64) -> str {
+    let s = if ms < 0 { 0 } else { ms / 1_000 }
+    if s >= 3_600 { return "${s / 3_600}:${two(s / 60 % 60)}:${two(s % 60)}" }
+    "${s / 60}:${two(s % 60)}"
+}
+
+/// `36 min` ou `2 h 10 min`.
+pub fn length(ms: i64) -> str {
+    let min = (ms + 30_000) / 60_000
+    if min < 60 { return "$min min" }
+    if min % 60 == 0 { "${min / 60} h" } else { "${min / 60} h ${min % 60} min" }
+}
+
+/// `48043` vira `48.043`.
+pub fn thousands(n: u64) -> str {
+    if n < 1_000 { return "$n" }
+    let low = "${n % 1_000}"
+    "${thousands(n / 1_000)}.${if low.len == 1 { "00" } else if low.len == 2 { "0" } else { "" }}$low"
+}
+
+pub fn songs(n: u64) -> str { if n == 1 { "1 música" } else { "${thousands(n)} músicas" } }
+pub fn discs(n: u64) -> str { if n == 1 { "1 álbum" } else { "$n álbuns" } }
+
+pub fn greeting(hour: u64) -> str {
+    if hour >= 5 && hour < 12 { "Bom dia" } else if hour >= 12 && hour < 18 { "Boa tarde" } else { "Boa noite" }
+}
+
+pub fn Auto.name(a: Auto) -> str {
+    match a { .Most => "Mais tocadas", .Month => "Adicionadas este mês", .Never => "Nunca ouvidas" }
+}
+
+/// `[mm:ss.cc]verso` em ordem de tempo. Sem marca de tempo, os versos vêm com `ms = -1`.
+pub fn parse_lyrics(text: str) -> Vec<Verse> {
+    let timed: Vec<Verse> = []
+    let plain: Vec<Verse> = []
+    for raw in std.text.lines(text) {
+        let rest = std.text.trim(raw)
+        let stamps: Vec<i64> = []
+        let tag = false
+        while rest.starts_with("[") {
+            let end = std.text.find(rest, "]") catch { _ => break }
+            if stamp(rest[1..end]) is .Some(ms) { stamps.push(ms) } else { tag = true }
+            rest = std.text.trim(rest[end + 1..rest.len])
+        }
+        for ms in stamps { timed.push(Verse { ms, text: rest.clone() }) }
+        if stamps.len() == 0 && !(tag && rest == "") { plain.push(Verse { ms: -1, text: rest.clone() }) }
+    }
+    if timed.len() == 0 {
+        while plain.len() > 0 && plain[plain.len() - 1].text == "" { let _ = try plain.pop() }
+        return plain
+    }
+    timed.sort_by { (a: Verse, b: Verse) -> std.Ordering => a.ms.cmp(b.ms) }
+    timed
+}
+
+/// `01:23.45` em milissegundos.
+priv fn stamp(text: str) -> Option<i64> {
+    let pair = std.text.split_once(text, ":") catch { _ => return .None }
+    let min = std.text.parse_i64(pair.before) catch { _ => return .None }
+    let whole = pair.after.clone()
+    let part: i64 = 0
+    if (try std.text.split_once(pair.after, ".")) is .Ok(p) {
+        whole = p.before.clone()
+        let n = std.text.parse_i64(p.after) catch { _ => return .None }
+        part = if p.after.len == 1 { n * 100 } else if p.after.len == 2 { n * 10 } else { n }
+    }
+    let sec = std.text.parse_i64(whole) catch { _ => return .None }
+    .Some(min * 60_000 + sec * 1_000 + part)
+}
+
+/// Verso que está sendo cantado, se a letra tem tempo.
+pub fn verse_at(verses: Vec<Verse>, ms: i64) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..verses.len() {
+        if verses[i].ms < 0 || verses[i].ms > ms { break }
+        found = .Some(i)
+    }
+    found
+}
+
+// ---------------------------------------------------------------- biblioteca
+
+@derive(std.Json)
+pub struct AlbumData { id: i64, title: str, artist: str, year: i64, has_cover: bool }
+@derive(std.Json)
+pub struct TrackData { id: i64, album_id: i64, number: i64, title: str, artist: str, duration_ms: i64, codec: str, path: str, play_count: i64, liked: bool, added_ms: i64, last_played_ms: i64 }
+@derive(std.Json)
+pub struct LibraryData { albums: Vec<AlbumData>, tracks: Vec<TrackData>, playlists: Vec<Playlist> }
+
+/// Troca a biblioteca. O backend manda os álbuns por artista e as faixas por álbum e número.
+pub fn State.load(mut s: State, move data: LibraryData) {
+    let artist_name = if s.page is .Artist(a) && a < s.artists.len() { s.artists[a].name.clone() } else { "" }
+    s.albums.clear()
+    s.tracks.clear()
+    s.artists.clear()
+    s.by_id.clear()
+    s.album_by_id.clear()
+    for a in data.albums {
+        s.album_by_id.insert(a.id, s.albums.len())
+        s.albums.push(Album { id: a.id, title: a.title.clone(), artist: a.artist.clone(), year: a.year, has_cover: a.has_cover, key: fold("${a.title} ${a.artist}") })
+    }
+    for t in data.tracks {
+        let .Some(ix) = s.album_by_id.get_cloned(t.album_id) else { continue }
+        let guest = t.artist != ""
+        let artist = if guest { t.artist.clone() } else { s.albums[ix].artist.clone() }
+        let at = s.tracks.len()
+        if s.albums[ix].count == 0 { s.albums[ix].first = at }
+        s.albums[ix].count += 1
+        s.albums[ix].duration_ms += t.duration_ms
+        s.albums[ix].added_ms = std.num.max<i64>(s.albums[ix].added_ms, t.added_ms)
+        s.albums[ix].last_played_ms = std.num.max<i64>(s.albums[ix].last_played_ms, t.last_played_ms)
+        s.by_id.insert(t.id, at)
+        s.tracks.push(Track {
+            id: t.id, album: ix, number: t.number, title: t.title.clone(), artist: artist.clone(), guest, duration_ms: t.duration_ms
+            codec: t.codec.clone(), path: t.path.clone(), play_count: t.play_count, liked: t.liked, added_ms: t.added_ms, last_played_ms: t.last_played_ms
+            key: fold("${t.title} $artist ${s.albums[ix].title}")
+        })
+    }
+    for ix in 0..s.albums.len() {
+        let name = s.albums[ix].artist.clone()
+        let last = s.artists.len()
+        if last == 0 || s.artists[last - 1].name != name {
+            s.artists.push(Artist { name: name.clone(), albums: [], key: fold(name) })
+        }
+        let a = s.artists.len() - 1
+        s.artists[a].albums.push(ix)
+        s.artists[a].tracks += s.albums[ix].count
+        for t in s.albums[ix].first..s.albums[ix].first + s.albums[ix].count { s.artists[a].plays += s.tracks[t].play_count }
+    }
+    s.playlists = move data.playlists
+    s.library = .Ready
+    if s.page is .Artist(_) {
+        s.page = .Artists
+        for i in 0..s.artists.len() { if s.artists[i].name == artist_name { s.page = .Artist(i) } }
+    }
+    // Faixa removida sai da fila; a que está tocando continua no lugar.
+    let current = s.current_id()
+    let kept: Vec<i64> = []
+    let at: u64 = 0
+    for id in s.queue {
+        if !s.by_id.contains(id) { continue }
+        if current == .Some(id) { at = kept.len() }
+        kept.push(id)
+    }
+    s.queue = move kept
+    s.at = at
+    if s.queue.len() == 0 && s.loaded {
+        s.playing = false
+        s.loaded = false
+        s.todo.push(Do.Mpv { line: "{\"command\":[\"stop\"]}" })
+    }
+    s.tally()
+    s.refresh()
+}
+
+pub fn State.current_id(s: State) -> Option<i64> { if s.at < s.queue.len() { .Some(s.queue[s.at]) } else { .None } }
+
+/// Posição em `tracks` da faixa atual.
+pub fn State.current(s: State) -> Option<u64> {
+    let .Some(id) = s.current_id() else { return .None }
+    s.by_id.get_cloned(id)
+}
+
+pub fn State.playlist(s: State, id: i64) -> Option<u64> {
+    for i in 0..s.playlists.len() { if s.playlists[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Primeiro álbum com capa do artista.
+pub fn State.artist_face(s: State, artist: u64) -> i64 {
+    for ix in s.artists[artist].albums { if s.albums[ix].has_cover { return s.albums[ix].id } }
+    0
+}
+
+/// Álbum que dá a imagem de uma lista: o da primeira faixa com capa.
+pub fn State.face_of(s: State, ids: Vec<i64>) -> i64 {
+    for id in ids {
+        if s.by_id.get_cloned(id) is .Some(t) && s.albums[s.tracks[t].album].has_cover { return s.albums[s.tracks[t].album].id }
+    }
+    0
+}
+
+/// Faixas de uma lista automática, da mais relevante para a menos.
+pub fn State.auto(s: State, a: Auto) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let month: i64 = 30 * 86_400_000
+    for i in 0..s.tracks.len() {
+        let t = s.tracks[i]
+        let fits = match a {
+            .Most => t.play_count > 0,
+            .Month => t.added_ms > s.now_ms - month,
+            .Never => t.play_count == 0,
+        }
+        if fits { out.push(i) }
+    }
+    match a {
+        .Most => {
+            out.sort_by { (x: u64, y: u64) -> std.Ordering => s.tracks[y].play_count.cmp(s.tracks[x].play_count) }
+            out.truncate(50)
+        },
+        .Month => out.sort_by { (x: u64, y: u64) -> std.Ordering => s.tracks[y].added_ms.cmp(s.tracks[x].added_ms) },
+        .Never => {},
+    }
+    out
+}
+
+pub fn State.auto_count(s: State, a: Auto) -> u64 {
+    match a { .Most => std.num.min<u64>(s.played, 50), .Month => s.recent, .Never => s.tracks.len() - s.played }
+}
+
+/// Refaz as contas da barra lateral. Contar a cada quadro pesava com dezenas de milhares de faixas.
+pub fn State.tally(mut s: State) {
+    let since = s.now_ms - 30 * 86_400_000
+    s.played = 0
+    s.recent = 0
+    for i in 0..s.tracks.len() {
+        if s.tracks[i].play_count > 0 { s.played += 1 }
+        if s.tracks[i].added_ms > since { s.recent += 1 }
+    }
+}
+
+/// A fila que está tocando saiu desta página.
+pub fn State.shown_is_playing(s: State) -> bool {
+    if s.items.len() == 0 || s.items.len() != s.base.len() { return false }
+    for i in 0..s.items.len() { if s.tracks[s.items[i]].id != s.base[i] { return false } }
+    true
+}
+
+priv fn recent_albums(s: State) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..s.albums.len() { out.push(i) }
+    out.sort_by { (x: u64, y: u64) -> std.Ordering => s.albums[y].added_ms.cmp(s.albums[x].added_ms) }
+    out
+}
+
+/// Todas as palavras precisam aparecer.
+pub fn matches(key: str, words: Vec<str>) -> bool {
+    for w in words { if !std.text.contains(key, w) { return false } }
+    true
+}
+
+// ---------------------------------------------------------------- página
+
+pub const SIDEBAR: f32 = 236.0
+pub const PANEL: f32 = 300.0
+pub const GAP: f32 = 8.0
+pub const BAR: f32 = 92.0
+pub const TOP: f32 = 64.0
+pub const PAD: f32 = 24.0
+pub const CARD_GAP: f32 = 16.0
+
+/// Em janela estreita a fila some e a biblioteca fica com o espaço.
+pub fn State.has_panel(s: State) -> bool { s.w >= 1160.0 }
+pub fn State.main_w(s: State) -> f32 { s.w - 2.0 * GAP - SIDEBAR - GAP - (if s.has_panel() { PANEL + GAP } else { 0.0 }) }
+/// Altura da área que rola.
+pub fn State.view_h(s: State) -> f32 { s.h - GAP - BAR - TOP }
+
+pub fn State.columns(s: State) -> u64 {
+    let fit = ((s.main_w() - 2.0 * PAD + CARD_GAP) / (124.0 + CARD_GAP)).to_u64()
+    std.num.max<u64>(fit, 2)
+}
+pub fn State.card_w(s: State) -> f32 {
+    let n = s.columns().to_f32()
+    (s.main_w() - 2.0 * PAD - CARD_GAP * (n - 1.0)) / n
+}
+
+pub fn State.height(s: State) -> f32 {
+    let n = s.lines.len()
+    if n == 0 { 0.0 } else { s.lines[n - 1].y + s.lines[n - 1].h + PAD }
+}
+pub fn State.max_scroll(s: State) -> f32 {
+    let over = s.height() - s.view_h()
+    if over > 0.0 { over } else { 0.0 }
+}
+
+priv fn put(mut s: State, kind: LineKind, h: f32, at: u64 = 0, n: u64 = 0) {
+    let y = if s.lines.len() == 0 { 0.0 } else { s.lines[s.lines.len() - 1].y + s.lines[s.lines.len() - 1].h }
+    s.lines.push(Line { kind, at, n, y, h })
+}
+priv fn put_title(mut s: State, text: str) {
+    s.titles.push(text.clone())
+    let at = s.titles.len() - 1
+    put(mut s, .Title, 56.0, at)
+}
+/// Cartões em linhas. `rows` limita a quantidade; 0 mostra todos.
+priv fn put_cards(mut s: State, cards: Vec<Card>, rows: u64) {
+    let cols = s.columns()
+    let left = if rows == 0 { cards.len() } else { std.num.min<u64>(cards.len(), rows * cols) }
+    let h = s.card_w() + (if cards.len() > 0 && cards[0] is .Artist(_) { 50.0 } else { 68.0 })
+    let from: u64 = 0
+    while from < left {
+        let n = std.num.min<u64>(cols, left - from)
+        let at = s.cards.len()
+        for i in from..from + n { s.cards.push(cards[i]) }
+        put(mut s, .Cards, h, at, n)
+        from += n
+    }
+}
+priv fn put_tracks(mut s: State, move items: Vec<u64>, h: f32) {
+    s.items = move items
+    for i in 0..s.items.len() { put(mut s, .Track, h, i) }
+}
+/// Página de faixas: cabeçalho, botões e linhas, ou um aviso quando não há nenhuma.
+priv fn put_list(mut s: State, move items: Vec<u64>, hero: f32) {
+    put(mut s, .Hero, hero)
+    if items.len() == 0 { put(mut s, .Empty, 200.0); return }
+    put(mut s, .Actions, 76.0)
+    put(mut s, .Head, 28.0)
+    put_tracks(mut s, move items, 54.0)
+}
+
+/// Remonta a página atual. Chame depois de mudar página, biblioteca, busca ou tamanho da janela.
+pub fn State.refresh(mut s: State) {
+    s.items.clear()
+    s.cards.clear()
+    s.tiles.clear()
+    s.titles.clear()
+    s.lines.clear()
+    if !(s.library is .Ready) { return }
+    if s.tracks.len() == 0 { put(mut s, .Empty, 420.0); return }
+    match s.page {
+        .Home => {
+            home_tiles(mut s)
+            put(mut s, .Hero, 62.0 + 70.0 * ((s.tiles.len() + 2) / 3).to_f32() + 14.0)
+            put_title(mut s, "Adicionados há pouco")
+            let recent: Vec<Card> = []
+            for i in recent_albums(s) { recent.push(Card.Album(i)) }
+            put_cards(mut s, recent, 1)
+            put_title(mut s, "Seus artistas")
+            let order: Vec<u64> = []
+            for i in 0..s.artists.len() { order.push(i) }
+            order.sort_by { (x: u64, y: u64) -> std.Ordering => s.artists[y].plays.cmp(s.artists[x].plays).then(s.artists[y].tracks.cmp(s.artists[x].tracks)) }
+            let people: Vec<Card> = []
+            for i in order { people.push(Card.Artist(i)) }
+            put_cards(mut s, people, 1)
+        },
+        .Albums => {
+            put(mut s, .Hero, 92.0)
+            let order: Vec<u64> = match s.sort {
+                .Recent => recent_albums(s),
+                _ => [i for i in 0..s.albums.len()],
+            }
+            if s.sort is .Year { order.sort_by { (x: u64, y: u64) -> std.Ordering => s.albums[y].year.cmp(s.albums[x].year) } }
+            let cards: Vec<Card> = []
+            for i in order { cards.push(Card.Album(i)) }
+            put_cards(mut s, cards, 0)
+        },
+        .Artists => {
+            put(mut s, .Hero, 92.0)
+            let cards: Vec<Card> = []
+            for i in 0..s.artists.len() { cards.push(Card.Artist(i)) }
+            put_cards(mut s, cards, 0)
+        },
+        .Songs => {
+            let all: Vec<u64> = []
+            for i in 0..s.tracks.len() { all.push(i) }
+            all.sort_by { (x: u64, y: u64) -> std.Ordering => s.tracks[x].key.cmp(s.tracks[y].key) }
+            put_list(mut s, move all, 108.0)
+        },
+        .Liked => {
+            let all: Vec<u64> = []
+            for i in 0..s.tracks.len() { if s.tracks[i].liked { all.push(i) } }
+            put_list(mut s, move all, 108.0)
+        },
+        .Auto(a) => {
+            let all = s.auto(a)
+            put_list(mut s, move all, 108.0)
+        },
+        .List(id) => {
+            let all: Vec<u64> = []
+            if s.playlist(id) is .Some(p) {
+                for t in s.playlists[p].tracks { if s.by_id.get_cloned(t) is .Some(ix) { all.push(ix) } }
+            }
+            put_list(mut s, move all, 108.0)
+        },
+        .Album(id) => {
+            let all: Vec<u64> = []
+            let guests = false
+            if s.album_by_id.get_cloned(id) is .Some(a) {
+                for t in s.albums[a].first..s.albums[a].first + s.albums[a].count {
+                    if s.tracks[t].guest { guests = true }
+                    all.push(t)
+                }
+            }
+            put(mut s, .Hero, 232.0)
+            put(mut s, .Actions, 76.0)
+            put(mut s, .Head, 28.0)
+            put_tracks(mut s, move all, if guests { 54.0 } else { 38.0 })
+        },
+        .Artist(a) => {
+            put(mut s, .Hero, 196.0)
+            put(mut s, .Actions, 76.0)
+            put_title(mut s, "Álbuns")
+            let cards: Vec<Card> = []
+            let all: Vec<u64> = []
+            for ix in s.artists[a].albums {
+                cards.push(Card.Album(ix))
+                for t in s.albums[ix].first..s.albums[ix].first + s.albums[ix].count { all.push(t) }
+            }
+            put_cards(mut s, cards, 0)
+            put_title(mut s, "Músicas")
+            all.sort_by { (x: u64, y: u64) -> std.Ordering => s.tracks[y].play_count.cmp(s.tracks[x].play_count) }
+            put_tracks(mut s, move all, 54.0)
+        },
+        .Search => {
+            let words: Vec<str> = []
+            for w in std.text.split(fold(s.query), " ") { if w != "" { words.push(w.clone()) } }
+            if words.len() == 0 { put(mut s, .Empty, 420.0); return }
+            let people: Vec<Card> = []
+            for i in 0..s.artists.len() { if matches(s.artists[i].key, words) { people.push(Card.Artist(i)) } }
+            let albums: Vec<Card> = []
+            for i in 0..s.albums.len() { if matches(s.albums[i].key, words) { albums.push(Card.Album(i)) } }
+            let found: Vec<u64> = []
+            for i in 0..s.tracks.len() { if found.len() < 500 && matches(s.tracks[i].key, words) { found.push(i) } }
+            // Quem tem a busca no título vem antes de quem só tem no artista ou no álbum.
+            found.sort_by { (x: u64, y: u64) -> std.Ordering => title_miss(s, x, words).cmp(title_miss(s, y, words)) }
+            if people.len() + albums.len() + found.len() == 0 { put(mut s, .Empty, 420.0); return }
+            if people.len() > 0 { put_title(mut s, "Artistas"); put_cards(mut s, people, 1) }
+            if albums.len() > 0 { put_title(mut s, "Álbuns"); put_cards(mut s, albums, 1) }
+            if found.len() > 0 { put_title(mut s, "Músicas"); put_tracks(mut s, move found, 54.0) }
+        },
+    }
+    if s.scroll > s.max_scroll() { s.scroll = s.max_scroll() }
+}
+
+priv fn title_miss(s: State, t: u64, words: Vec<str>) -> u64 { if matches(fold(s.tracks[t].title), words) { 0 } else { 1 } }
+
+/// Atalhos do início: o que tocou por último, depois as listas.
+priv fn home_tiles(mut s: State) {
+    let played: Vec<u64> = []
+    for i in 0..s.albums.len() { if s.albums[i].last_played_ms > 0 { played.push(i) } }
+    played.sort_by { (x: u64, y: u64) -> std.Ordering => s.albums[y].last_played_ms.cmp(s.albums[x].last_played_ms) }
+    played.truncate(3)
+    for i in played { s.tiles.push(Tile.Album(i)) }
+    for p in s.playlists { if s.tiles.len() < 5 { s.tiles.push(Tile.List(p.id)) } }
+    s.tiles.push(Tile.Liked)
+    for a in [Auto.Most, Auto.Month, Auto.Never] { if s.tiles.len() < 6 { s.tiles.push(Tile.Auto(a)) } }
+}
+
+/// Linhas à vista com a rolagem em `y`, mais uma folga: `from .. to`.
+pub fn State.visible(s: State, y: f32) -> (u64, u64) {
+    let top = y - 200.0
+    let bottom = y + s.view_h() + 200.0
+    let low: u64 = 0
+    let high = s.lines.len()
+    while low < high {
+        let mid = (low + high) / 2
+        if s.lines[mid].y + s.lines[mid].h < top { low = mid + 1 } else { high = mid }
+    }
+    let to = low
+    while to < s.lines.len() && s.lines[to].y < bottom { to += 1 }
+    (low, to)
+}
+
+/// Capas que a tela mostra agora.
+pub fn State.wanted(s: State) -> Vec<i64> {
+    let out: Vec<i64> = []
+    let (from, to) = s.visible(s.scroll)
+    for l in from..to {
+        let line = s.lines[l]
+        match line.kind {
+            .Track => out.push(s.albums[s.tracks[s.items[line.at]].album].id),
+            .Cards => for c in line.at..line.at + line.n {
+                match s.cards[c] { .Album(a) => out.push(s.albums[a].id), .Artist(a) => out.push(s.artist_face(a)) }
+            },
+            .Hero => {
+                for t in s.tiles { out.push(s.tile_face(t)) }
+                if s.page is .Album(id) { out.push(id) }
+                if s.page is .Artist(a) { out.push(s.artist_face(a)) }
+            },
+            _ => {},
+        }
+    }
+    for p in s.playlists { out.push(s.face_of(p.tracks)) }
+    for i in s.at..std.num.min<u64>(s.queue.len(), s.at + 60) {
+        if s.by_id.get_cloned(s.queue[i]) is .Some(t) { out.push(s.albums[s.tracks[t].album].id) }
+    }
+    out
+}
+
+/// Capas que aparecem grandes: a do álbum aberto e a da faixa atual.
+pub fn State.wanted_big(s: State) -> Vec<i64> {
+    let out: Vec<i64> = []
+    if s.page is .Album(id) { out.push(id) }
+    if s.full && s.current() is .Some(t) { out.push(s.albums[s.tracks[t].album].id) }
+    out
+}
+
+pub fn State.tile_face(s: State, t: Tile) -> i64 {
+    match t {
+        .Album(a) => s.albums[a].id,
+        .List(id) => if s.playlist(id) is .Some(p) { s.face_of(s.playlists[p].tracks) } else { 0 },
+        _ => 0,
+    }
+}
+
+pub fn State.tile_name(s: State, t: Tile) -> str {
+    match t {
+        .Album(a) => s.albums[a].title.clone(),
+        .List(id) => if s.playlist(id) is .Some(p) { s.playlists[p].name.clone() } else { "" },
+        .Liked => "Curtidas",
+        .Auto(a) => a.name(),
+    }
+}
+
+pub fn Tile.page(t: Tile, s: State) -> Page {
+    match t { .Album(a) => .Album(s.albums[a].id), .List(id) => .List(id), .Liked => .Liked, .Auto(a) => .Auto(a) }
+}

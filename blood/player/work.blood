@@ -1,0 +1,183 @@
+/// O que demora: servidor, capas, forma de onda, letra e importação. Roda fora da janela e responde
+/// por um canal.
+namespace player
+
+pub enum Job {
+    Load
+    Cover { album: i64, big: bool }
+    Wave { id: i64, path: str }
+    Lyrics { id: i64, path: str }
+    Import { folder: str }
+    /// Gravação simples no servidor. `what` completa "Não consegui salvar ...".
+    Send { method: http.Method, path: str, body: str, what: str, like: i64, reload: bool }
+}
+
+pub enum Done {
+    Loaded(LibraryData)
+    Offline
+    Cover { album: i64, big: bool, rgba: Vec<u8>, w: u64, h: u64, tint: u32 }
+    NoCover { album: i64, big: bool }
+    Wave { id: i64, peaks: Vec<u8> }
+    Lyrics { id: i64, verses: Vec<Verse> }
+    Imported { text: str }
+    Saved
+    /// `like` é a faixa cuja curtida precisa voltar atrás, ou 0.
+    NotSaved { what: str, like: i64 }
+    Ended { why: str }
+}
+
+pub const UP_TO_DATE: str = "Biblioteca em dia"
+
+pub const SMALL: u32 = 256
+pub const BIG: u32 = 640
+
+priv fn ask(method: http.Method, url: str, body: str) -> http.ClientResponse needs { http.Client } fails { http.ClientError } {
+    let req = http.ClientRequest.new(method, url).with_max_response_bytes(268_435_456)
+    if body != "" { req = req.with_json_body(body) }
+    http.Client.execute(req)?.filter_status_ok()?
+}
+
+pub fn run(job: Job, url: str) -> Done needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, http.Client } {
+    match job {
+        .Load => {
+            let data = try { ask(.Get, "$url/library", "")?.json<LibraryData>()? } catch {
+                e => { std.sys.Stdio.eprintln("biblioteca: $e"); return Done.Offline }
+            }
+            Done.Loaded(move data)
+        },
+        .Cover { album, big } => cover(url, album, big),
+        .Wave { id, path } => Done.Wave { id, peaks: wave(path) },
+        .Lyrics { id, path } => Done.Lyrics { id, verses: lyrics_of(path) },
+        .Import { folder } => import(folder, url),
+        .Send { method, path, body, what, like, reload } => {
+            let ok = try { let _ = ask(method, "$url$path", body)?; true } catch { e => { std.sys.Stdio.eprintln("$path: $e"); false } }
+            if !ok { Done.NotSaved { what: what.clone(), like } } else if reload { Done.Saved } else { Done.Ended { why: "" } }
+        },
+    }
+}
+
+priv fn cover(url: str, album: i64, big: bool) -> Done needs { http.Client } {
+    let bytes = try { ask(.Get, "$url/albums/$album/cover", "")? } catch { _ => return Done.NoCover { album, big } }
+    let whole = image.decode(bytes.bytes(), image.Caps {}) catch { _ => return Done.NoCover { album, big } }
+    let size = if big { BIG } else { SMALL }
+    let img = if whole.w == size && whole.h == size { whole } else { image.resize(whole, size, size) catch { _ => return Done.NoCover { album, big } } }
+    let tint = tint_of(img.pixels.view_of())
+    Done.Cover { album, big, w: img.w.to_u64(), h: img.h.to_u64(), rgba: move img.pixels, tint }
+}
+
+/// Cor de fundo tirada da capa: a média pesada pelas partes mais coloridas, escura o bastante para o
+/// texto branco ter leitura.
+pub fn tint_of(rgba: [u8]) -> u32 {
+    let r: u64 = 0
+    let g: u64 = 0
+    let b: u64 = 0
+    let all: u64 = 0
+    let i: u64 = 0
+    while i + 3 < rgba.len {
+        let (x, y, z) = (rgba[i].to_u64(), rgba[i + 1].to_u64(), rgba[i + 2].to_u64())
+        let high = std.num.max<u64>(x, std.num.max<u64>(y, z))
+        let low = std.num.min<u64>(x, std.num.min<u64>(y, z))
+        let weight = (high - low) * (high - low) * (high - low) / 4_096 + 1
+        r += x * weight
+        g += y * weight
+        b += z * weight
+        all += weight
+        // Um pixel a cada oito basta.
+        i += 32
+    }
+    if all == 0 { return 0x2a2c31 }
+    let fr = r.to_f32() / all.to_f32()
+    let fg = g.to_f32() / all.to_f32()
+    let fb = b.to_f32() / all.to_f32()
+    let light = 0.2126 * fr + 0.7152 * fg + 0.0722 * fb
+    let k = if light > 62.0 { 62.0 / light } else { 1.0 }
+    // A média sempre desbota; isto devolve parte da cor.
+    let r2 = (light + (fr - light) * 1.4) * k
+    let g2 = (light + (fg - light) * 1.4) * k
+    let b2 = (light + (fb - light) * 1.4) * k
+    (channel(r2) << 16) | (channel(g2) << 8) | channel(b2)
+}
+
+priv fn channel(c: f32) -> u32 { if c <= 0.0 { 0 } else { std.num.min<u32>(c.to_u32(), 150) } }
+
+/// Pico de cada um dos `WAVE_BARS` trechos da música, de 0 a 255 e relativo ao maior.
+priv fn wave(path: str) -> Vec<u8> needs { std.sys.Process } {
+    let cmd = std.sys.argv_command(["ffmpeg", "-nostdin", "-v", "error", "-i", "file:$path", "-map", "0:a:0", "-ac", "1", "-ar", "4000", "-f", "s16le", "pipe:1"])
+    cmd.stdout = std.sys.Stream.Capture
+    cmd.timeout_ns = 60_000_000_000
+    // Cabem 4 horas de áudio.
+    let out = std.sys.run_bytes(cmd, 115_200_000) catch { _ => return [] }
+    peaks(out.stdout.view_of())
+}
+
+pub fn peaks(pcm: [u8]) -> Vec<u8> {
+    let samples = pcm.len / 2
+    if samples < WAVE_BARS { return [] }
+    let each = samples / WAVE_BARS
+    let level: Vec<u64> = []
+    let top: u64 = 1
+    for bar in 0..WAVE_BARS {
+        // Média dos valores absolutos: mostra melhor onde a música cresce do que o pico puro.
+        let sum: u64 = 0
+        for i in bar * each..(bar + 1) * each {
+            let raw = pcm[i * 2].to_u64() | (pcm[i * 2 + 1].to_u64() << 8)
+            sum += if raw >= 32_768 { 65_536 - raw } else { raw }
+        }
+        let mean = sum / each
+        level.push(mean)
+        top = std.num.max<u64>(top, mean)
+    }
+    [(l * 255 / top).to_u8() for l in level]
+}
+
+/// `.lrc` ao lado da música, ou a letra gravada no arquivo.
+priv fn lyrics_of(path: str) -> Vec<Verse> needs { std.sys.Fs, std.sys.Process } {
+    let ext = std.path.extension(path) ?? ""
+    let side = "${path[0..path.len - ext.len]}lrc"
+    let beside: Option<str> = try std.sys.Fs.read_text(side)
+    if beside is .Some(text) { return parse_lyrics(text) }
+    let cmd = std.sys.argv_command(["ffprobe", "-v", "error", "-show_entries", "format_tags:stream_tags", "-of", "json", "file:$path"])
+    cmd.stdout = std.sys.Stream.Capture
+    cmd.timeout_ns = 20_000_000_000
+    let out = std.sys.run_bytes(cmd, 4_194_304) catch { _ => return [] }
+    let found = std.json.decode<Probe>(std.text.from_utf8_lossy(out.stdout.view_of())) catch { _ => return [] }
+    for tag in found.format.tags.entries() {
+        let key = fold(tag.0)
+        if key.starts_with("lyrics") || key.starts_with("unsyncedlyrics") { return parse_lyrics(tag.1) }
+    }
+    []
+}
+
+@derive(std.Json)
+struct ProbeTags { tags: Map<str, str> = Map.new<str, str>() }
+@derive(std.Json)
+struct Probe { format: ProbeTags }
+
+/// O importador fica ao lado do executável do player.
+priv fn import(folder: str, url: str) -> Done needs { std.sys.Process, std.sys.Stdio } {
+    let here = std.path.parent(std.sys.Process.self_path() ?? "") ?? "."
+    let cmd = std.sys.argv_command(["$here/importer", folder.clone()])
+    cmd.stdout = std.sys.Stream.Capture
+    let _ = url
+    let out = std.sys.run_bytes(cmd, 1_048_576) catch { _ => return Done.Imported { text: "Não consegui abrir o importador" } }
+    let said = std.text.trim(std.text.from_utf8_lossy(out.stdout.view_of()))
+    if said == "" {
+        std.sys.Stdio.eprintln(std.text.from_utf8_lossy(out.stderr.view_of()))
+        return Done.Imported { text: "Não consegui ler a pasta $folder" }
+    }
+    Done.Imported { text: summary(said) }
+}
+
+/// `3 faixas lidas, 20 sem mudança, 1 com problema, ...` numa frase curta.
+pub fn summary(said: str) -> str {
+    let n: Vec<i64> = []
+    for part in std.text.split(said, ", ") {
+        let first = std.text.split_once(part, " ") catch { _ => continue }
+        n.push(std.text.parse_i64(first.before) ?? 0)
+    }
+    if n.len() < 4 { return said.clone() }
+    let text = if n[0] == 0 { UP_TO_DATE } else { "${songs(n[0].to_u64())} ${if n[0] == 1 { "atualizada" } else { "atualizadas" }}" }
+    if n[2] > 0 { text = "$text, ${n[2]} com problema" }
+    if n[3] > 0 { text = "$text, ${n[3]} sem arquivo" }
+    text
+}

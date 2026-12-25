@@ -1,0 +1,1 @@
+Figtree via fontsource (OFL, LICENCA-figtree). Ícones Lucide 1.96.0 (ISC, LICENCA-lucide), reduzidos por gerar-icones.py.

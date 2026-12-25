@@ -1,0 +1,157 @@
+/// Cores, textos e peças pequenas usadas por todas as telas. Valores de docs/visual/v2/desenho.html.
+namespace player
+
+priv const F500: u8 = 16
+priv const F600: u8 = 17
+priv const F700: u8 = 18
+priv const F800: u8 = 19
+priv const FICON: u8 = 20
+
+@derive(Copy)
+pub struct Paint {
+    bg: ui.Color
+    panel: ui.Color
+    high: ui.Color
+    text: ui.Color
+    muted: ui.Color
+    /// Laranja para preencher, e a versão dele que dá leitura como texto.
+    accent: ui.Color
+    ink: ui.Color
+    on: ui.Color
+    /// Texto com pouca opacidade sobre o painel e sobre o topo colorido. Já misturado: transparência
+    /// aqui é somada em luz linear e sairia bem mais clara que no desenho.
+    faint: ui.Color
+    glass: ui.Color
+    tint: ui.Color
+}
+
+pub fn Paint.over(p: Paint, base: ui.Color, alpha: f32) -> ui.Color { ui.Color.mix_srgb(base, p.text, alpha) }
+
+pub fn solid(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+/// `album` é o álbum que colore o topo da tela; 0 fica no cinza.
+pub fn State.paint(s: State, album: i64) -> Paint {
+    if !s.dark {
+        return Paint { bg: solid(0xe9ebef), panel: solid(0xffffff), high: solid(0xeceef2), text: solid(0x15171a), muted: solid(0x5c626c), accent: solid(0xff6a33), ink: solid(0xb93d0e), on: solid(0x1a0a03), faint: solid(0xeaebeb), glass: solid(0xcdd0d6), tint: solid(0xdfe2e8) }
+    }
+    let tint: u32 = if s.covers.get_cloned(album) is .Some(c) { c.tint } else { 0x2a2c31 }
+    Paint { bg: solid(0x0c0d0f), panel: solid(0x151619), high: solid(0x232529), text: solid(0xf4f5f6), muted: solid(0xa3a7af), accent: solid(0xff6a33), ink: solid(0xff8a5c), on: solid(0x1a0a03), faint: ui.Color.mix_srgb(solid(0x151619), solid(0xf4f5f6), 0.09), glass: ui.Color.mix_srgb(solid(tint), solid(0xf4f5f6), 0.12), tint: solid(tint) }
+}
+
+/// `text` cortado com reticências para caber em `max` pontos.
+pub fn fit(mut v: ui.View<Msg>, text: str, font: ui.Font, max: f32) -> str {
+    if max <= 0.0 || v.measure_text(text, font) <= max { return text.clone() }
+    let cuts: Vec<u64> = []
+    for i in 0..text.len { if text.byte(i) & 0xc0 != 0x80 { cuts.push(i) } }
+    let low: u64 = 0
+    let high = cuts.len()
+    while low + 1 < high {
+        let mid = (low + high) / 2
+        if v.measure_text("${text[0..cuts[mid]]}…", font) <= max { low = mid } else { high = mid }
+    }
+    "${std.text.trim_end(text[0..cuts[low]])}…"
+}
+
+/// Uma linha de texto. `max` 0 não corta.
+priv fn say(mut v: ui.View<Msg>, key: str, text: str, pt: f32, face: u8, ink: ui.Color, max: f32 = 0.0) {
+    let font = ui.Font.sized(pt, face)
+    let shown = fit(mut v, text, font, max)
+    let st = v.style(ui.Style { font, color: .Some(ink) })
+    v.text(key, shown, st)
+}
+
+/// Texto numa coluna de largura fixa, encostado à direita.
+priv fn say_right(mut v: ui.View<Msg>, key: str, text: str, pt: f32, face: u8, ink: ui.Color, w: f32) {
+    v.row("$key-col", ui.Box { w: .Fixed(w), justify: .End, align: .Center }) { mut v => say(mut v, key, text, pt, face, ink) }
+}
+
+priv fn glyph(mut v: ui.View<Msg>, key: str, icon: str, pt: f32, ink: ui.Color) {
+    // Largura fixa: a medida do texto arredonda e tirava o ícone do centro.
+    let st = v.style(ui.Style { font: ui.Font.aligned(pt, FICON, .Center), color: .Some(ink) })
+    v.text_box(key, icon, .Fixed(pt), .Fixed(pt), st)
+    v.decorative()
+}
+
+/// O que o leitor de tela diz num botão que só tem ícone.
+pub fn spoken(key: str, icon: str) -> str {
+    match key {
+        "nova" => "Nova lista", "voltar" => "Voltar", "limpar" => "Limpar a busca", "atualizar" => "Procurar músicas novas",
+        "tema" => "Trocar o tema", "renomear" => "Renomear a lista", "apagar" => "Apagar a lista", "misturar" => "Tocar em ordem aleatória",
+        "curtir" => if icon == player.icon.HEART_FULL { "Descurtir" } else { "Curtir" }, "aleatorio" => "Aleatório", "anterior" => "Anterior",
+        "tocar" => if icon == player.icon.PAUSE_FULL { "Pausar" } else { "Tocar" }, "proxima" => "Próxima", "repetir" => "Repetir",
+        "letra" => "Letra", "abrir" => "Tocando agora", "mudo" => "Som", "tirar" => "Tirar da fila", _ => key.clone(),
+    }
+}
+
+/// Botão só com ícone. A área de clique é maior que o desenho.
+priv fn tool(mut v: ui.View<Msg>, key: str, p: Paint, icon: str, pt: f32, ink: ui.Color, move msg: Msg) {
+    let box = pt + 14.0
+    let st = v.style(ui.Style { radius: box / 2.0, hover_bg: .Some(p.faint) })
+    v.row(key, ui.Box { w: .Fixed(box), h: .Fixed(box), align: .Center, justify: .Center, style: st }) { mut v => glyph(mut v, "i", icon, pt, ink) }
+    v.on_click(move msg)
+    v.describe(0, spoken(key, icon))
+}
+
+/// Botão redondo cheio, como o de tocar.
+priv fn disc(mut v: ui.View<Msg>, key: str, icon: str, size: f32, bg: ui.Color, ink: ui.Color, move msg: Msg) {
+    let st = v.style(ui.Style { radius: size / 2.0, bg: .Some(bg), hover_opacity: .Some(0.88) })
+    v.row(key, ui.Box { w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center, style: st }) { mut v => glyph(mut v, "i", icon, size * 0.44, ink) }
+    v.on_click(move msg)
+    v.describe(0, spoken(key, icon))
+}
+
+/// Botão com texto.
+priv fn pill(mut v: ui.View<Msg>, key: str, text: str, bg: ui.Color, ink: ui.Color, move msg: Msg) {
+    let st = v.style(ui.Style { radius: 18.0, bg: .Some(bg), hover_opacity: .Some(0.88) })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(36.0), align: .Center, justify: .Center, style: st, pad: ui.Insets.xy(18.0, 0.0) }) { mut v => say(mut v, "t", text, 14.0, F700, ink) }
+    v.on_click(move msg)
+}
+
+/// Capa do álbum, ou um disco enquanto ela não chega ou não existe.
+priv fn art(mut v: ui.View<Msg>, key: str, s: State, p: Paint, album: i64, size: f32, radius: f32, big: bool = false) {
+    let id = ui.ImageId.none()
+    if s.covers.get_cloned(album) is .Some(c) { id = if big && !c.big.is_none() { c.big } else { c.small } }
+    if id.is_none() {
+        let st = v.style(ui.Style { radius, bg: .Some(p.high) })
+        v.row(key, ui.Box { w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center, style: st }) { mut v => glyph(mut v, "i", icon.DISC_3, size * 0.4, p.muted) }
+        return
+    }
+    // Imagem não tem canto próprio: quem arredonda é a caixa em volta.
+    let st = v.style(ui.Style { radius, clip_children: true })
+    v.stack(key, ui.Box { w: .Fixed(size), h: .Fixed(size), style: st }) { mut v => v.image("img", ui.Size { w: size, h: size }, id) }
+}
+
+/// Quadrado com ícone, para listas que não têm capa própria.
+priv fn badge(mut v: ui.View<Msg>, key: str, p: Paint, name: str, size: f32, radius: f32) {
+    let st = v.style(ui.Style { radius, bg: .Some(p.faint) })
+    v.row(key, ui.Box { w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center, style: st }) { mut v => glyph(mut v, "i", name, size * 0.42, p.ink) }
+}
+
+pub fn Auto.icon(a: Auto) -> str { match a { .Most => icon.REPEAT, .Month => icon.CLOCK_3, .Never => icon.MUSIC } }
+
+/// Barrinhas no lugar do número da faixa que está tocando.
+priv fn equalizer(mut v: ui.View<Msg>, s: State, p: Paint) {
+    let beat = s.pos_ms / 250
+    let bar = v.style(ui.Style { bg: .Some(p.ink), radius: 1.0 })
+    v.row("eq", ui.Box { w: .Hug, h: .Fixed(14.0), gap: 2.0, align: .End }) { mut v =>
+        for i in 0..3u64 {
+            let h: i64 = if s.playing { 4 + (beat * 7 + i.to_i64() * 5) % 11 } else { 4 }
+            v.row_ix(i, ui.Box { w: .Fixed(3.0), h: .Fixed(h.to_f32()), style: bar }) { _v => }
+        }
+    }
+}
+
+/// Quebra `text` em linhas de até `max` pontos, por palavra.
+priv fn wrap(mut v: ui.View<Msg>, text: str, font: ui.Font, max: f32) -> Vec<str> {
+    let out: Vec<str> = []
+    let line = ""
+    for word in std.text.split(text, " ") {
+        let longer = if line == "" { word.clone() } else { "$line $word" }
+        if line != "" && v.measure_text(longer, font) > max {
+            out.push(line.clone())
+            line = word.clone()
+        } else { line = longer }
+    }
+    out.push(line)
+    out
+}

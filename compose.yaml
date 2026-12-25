@@ -1,0 +1,23 @@
+# Banco e servidor da Sonoteca, só neste computador. O jeito normal de subir é ./sonoteca.
+name: sonoteca
+services:
+  db:
+    image: postgres:19.0-trixie
+    environment: { POSTGRES_USER: music, POSTGRES_PASSWORD: local, POSTGRES_DB: music }
+    # Sem porta publicada: só o servidor fala com o banco.
+    volumes: ["dados:/var/lib/postgresql"]
+    shm_size: 256m
+    healthcheck: { test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "music", "-q"], interval: 2s, timeout: 2s, retries: 60 }
+  api:
+    image: debian:trixie-slim
+    init: true
+    command: ["/api"]
+    environment: { DATABASE_URL: "postgres://music:local@db:5432/music?sslmode=disable" }
+    ports: ["127.0.0.1:${SONOTECA_PORT:-8180}:8080"]
+    volumes: ["./out/api:/api:ro"]
+    depends_on: { db: { condition: service_healthy } }
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+volumes:
+  dados:

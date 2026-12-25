@@ -1,0 +1,65 @@
+#!/bin/sh
+# Abre a Sonoteca. Sobe o banco e o servidor se estiverem parados.
+#   ./sonoteca                abre o player
+#   ./sonoteca importar ...   lê a pasta de músicas (aceita --remover-ausentes)
+#   ./sonoteca parar          desliga banco e servidor; os dados ficam guardados
+#   ./sonoteca atalho         põe a Sonoteca no menu de aplicativos
+# SONOTECA_FOLDER escolhe a pasta de músicas. Sem ela, vale a pasta Músicas do sistema.
+set -eu
+here=$(dirname "$(readlink -f "$0")")
+port=${SONOTECA_PORT:-8180}
+export SONOTECA_URL="http://127.0.0.1:$port" SONOTECA_ASSETS="$here/assets"
+export SONOTECA_FOLDER="${SONOTECA_FOLDER:-$(xdg-user-dir MUSIC 2>/dev/null || echo "$HOME/Music")}"
+
+die() {
+  echo "sonoteca: $1" >&2
+  # Aberta pelo menu, a mensagem precisa aparecer em algum lugar.
+  [ -t 2 ] || notify-send Sonoteca "$1" 2>/dev/null || true
+  exit 1
+}
+compose() { docker compose --progress quiet -f "$here/compose.yaml" "$@"; }
+sql() { compose exec -T db psql -qXtA -v ON_ERROR_STOP=1 -U music "$@"; }
+
+start() {
+  curl -fs -o /dev/null -m 2 "$SONOTECA_URL/healthz" && [ -z "$(pending)" ] && return
+  for f in api importer player; do [ -x "$here/out/$f" ] || die "Falta compilar: rode ./build.sh"; done
+  compose up -d --wait db || die "O banco não subiu. O Docker está ligado?"
+  migrate
+  compose up -d api || die "O servidor não subiu."
+  i=0
+  until curl -fs -o /dev/null -m 2 "$SONOTECA_URL/healthz"; do
+    i=$((i + 1)); [ $i -lt 100 ] || die "O servidor não respondeu na porta $port."; sleep .1
+  done
+}
+applied() { sql -c "SELECT name FROM schema_migrations" 2>/dev/null || true; }
+pending() {
+  done=$(applied)
+  for m in "$here"/migrations/*.up.sql; do
+    printf '%s\n' "$done" | grep -qxF "$(basename "$m" .up.sql)" || echo "$m"
+  done
+}
+# Cada migração entra junto com o próprio registro: ou as duas coisas, ou nenhuma.
+migrate() {
+  sql -c "CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())" 2>/dev/null
+  pending | while IFS= read -r m; do
+    { cat "$m"; echo; echo "INSERT INTO schema_migrations (name) VALUES ('$(basename "$m" .up.sql)');"; } | sql -1 >/dev/null || exit 1
+  done || die "Uma migração falhou; nada foi alterado por ela."
+}
+
+case ${1:-abrir} in
+  abrir)
+    command -v mpv >/dev/null || die "Instale o mpv para tocar música."
+    command -v ffprobe >/dev/null || die "Instale o ffmpeg para ler as músicas."
+    start
+    LD_LIBRARY_PATH="$here/out/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" exec "$here/out/player" ;;
+  importar) shift; start; exec "$here/out/importer" "$@" "$SONOTECA_FOLDER" ;;
+  parar) compose stop ;;
+  atalho)
+    apps=${XDG_DATA_HOME:-$HOME/.local/share}
+    mkdir -p "$apps/applications" "$apps/icons/hicolor/scalable/apps"
+    cp "$here/assets/sonoteca.svg" "$apps/icons/hicolor/scalable/apps/sonoteca.svg"
+    printf '[Desktop Entry]\nType=Application\nName=Sonoteca\nComment=Suas músicas\nExec="%s"\nIcon=sonoteca\nCategories=AudioVideo;Audio;Player;\nStartupWMClass=sonoteca\n' \
+      "$here/sonoteca" > "$apps/applications/sonoteca.desktop"
+    echo "Pronto: a Sonoteca está no menu de aplicativos." ;;
+  *) sed -n '2,7s/^# \{0,1\}//p' "$0"; exit 2 ;;
+esac

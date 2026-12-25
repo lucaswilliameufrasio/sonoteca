@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <rect width="48" height="48" rx="11" fill="#17191c"/>
+  <!-- Disco: ícone "disc-3" do Lucide (ISC), o mesmo da barra lateral. -->
+  <g transform="translate(9 9) scale(1.25)" fill="none" stroke="#ff6a33" stroke-width="2.2" stroke-linecap="round">
+    <circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="2"/>
+    <path d="M6 12c0-1.7.7-3.2 1.8-4.2M18 12c0 1.7-.7 3.2-1.8 4.2"/>
+  </g>
+</svg>

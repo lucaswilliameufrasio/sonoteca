@@ -1,0 +1,19 @@
+/// A janela da Sonoteca: biblioteca, fila e reprodução.
+Package {
+    name: "player"
+    entry: "player.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    // As bibliotecas que o `ui` usa no Linux; veja `cc-ui`.
+    ffi: .Some { value: Ffi {
+        symbols: []
+        linux: Link {
+            libs: ["wayland-client", "xkbcommon", "xcb", "xcb-randr", "wgpu_native", "harfbuzz", "fontconfig", "freetype"]
+            ld_flags: ["-L/usr/local/lib"]
+        }
+    } }
+}

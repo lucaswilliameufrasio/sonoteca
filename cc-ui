@@ -1,0 +1,37 @@
+#!/bin/sh
+# Compilador C usado pelo Blood 0.0.21, com dois ajustes no kit de janela (pkg/ui) para Linux:
+# 1. O kit liga as bibliotecas do Linux com assembly em linha, e o Blood proíbe isso em pacote externo.
+#    Sem __ELF__ ele usa o caminho sem assembly; quem liga as bibliotecas é blood/player/package.blood.
+# 2. O kit descarta o clique direito. As linhas abaixo repassam esse clique (botão 1, bits 16 e 17).
+set -e
+src=
+for a in "$@"; do case $a in */linux/*_linux.c) src=$a ;; esac; done
+[ -n "$src" ] || exec clang-19 "$@"
+case $src in */shell_linux.c) ;; *) exec clang-19 -U__ELF__ "$@" ;; esac
+
+dir=$(dirname "$src"); tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+# insert ARQUIVO LINHA NOVA: põe NOVA antes de LINHA, que precisa existir uma vez só.
+insert() {
+  [ "$(grep -cF "$2" "$dir/$1")" = 1 ] || { echo "cc-ui: $1 mudou; reveja o ajuste do clique direito" >&2; exit 1; }
+  awk -v at="$2" -v add="$3" 'index($0, at) { print add } { print }' "$dir/$1" > "$tmp/$1"
+}
+insert wayland_linux.c 'if (button == 0x110u) {' \
+  'if (button == 0x111u) push_point(s, state == WL_POINTER_BUTTON_STATE_PRESSED ? EV_DOWN : EV_UP, xkb_mods(s->xkb_st) | 0x10000u, s->ptr_x, s->ptr_y);'
+insert x11_linux.c 'if (bp->detail == 1) {' \
+  'if (bp->detail == 3) push_point(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP, x11_pointer_mods(s, bp->state) | 0x10000u, bp->event_x / effective_scale(s), bp->event_y / effective_scale(s));'
+# shell_linux.c inclui os dois: copiado para cá, encontra primeiro as versões ajustadas.
+cp "$src" "$tmp/shell_linux.c"
+deps=
+n=$#
+while [ "$n" -gt 0 ]; do
+  a=$1; shift; n=$((n - 1))
+  if [ "$a" = "$src" ]; then a=$tmp/shell_linux.c; fi
+  case $a in *.d) deps=$a ;; esac
+  set -- "$@" "$a"
+done
+clang-19 -U__ELF__ -iquote "$dir" "$@"
+# O Blood confere a lista de arquivos lidos: nela entram os originais, não as cópias.
+if [ -n "$deps" ]; then
+  [ -f "$deps" ] || deps=${deps#-MF}
+  sed -i "s#$tmp/#$dir/#g" "$deps"
+fi

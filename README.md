@@ -1,29 +1,76 @@
 # Sonoteca
 
-Backend de uma biblioteca de músicas pessoal, escrito três vezes: em [Blood](https://blood-lang.org),
-em Rust com axum + sqlx e em Rust com axum + tokio-postgres. As três têm as mesmas rotas, as mesmas consultas e o mesmo
-PostgreSQL 19, para comparar o desempenho das linguagens num serviço de verdade.
+Player de música para a sua coleção de arquivos, no Linux. Você aponta uma pasta e ele cuida de capas,
+fila, listas, curtidas, letras e histórico, tudo no seu computador.
 
-```console
-$ curl -s localhost:8197/tracks/1
-{"id":1,"number":1,"title":"Chuva c4ca4238a0b923820dcc509a6f75849b","artist":"Artista 1","album":"Álbum 1","duration_ms":127919,"codec":"opus","play_count":0}
-```
+![Início, com atalhos, álbuns recentes e a fila ao lado](docs/telas/inicio.png)
+
+| Álbum, com a cor tirada da capa | Tocando agora, com letra |
+|---|---|
+| ![Página de um álbum com a lista de faixas](docs/telas/album.png) | ![Tela cheia com capa grande e a letra acompanhando a música](docs/telas/tocando.png) |
+
+![Lista de todas as músicas no tema claro](docs/telas/musicas.png)
+
+Os prints são do app rodando, com discos inventados.
 
 ## Para que serve
 
-- Guardar a biblioteca, a contagem de execuções e o histórico do player de música que vem depois.
-- Responder se os números que circulam sobre o Blood aparecem num backend com banco.
+- Ouvir FLAC, MP3, Opus, AAC e outros formatos que você já tem em arquivo.
+- Achar qualquer música enquanto digita, sem ligar para acento.
+- Montar listas, curtir e ver o que você mais ouviu ou nunca tocou.
 
 ## O que resolve
 
-Comparação de linguagem costuma medir programas diferentes. Aqui um teste de contrato exige respostas
-idênticas das três versões antes de qualquer medida.
+Quem guarda música em arquivo costuma escolher entre um player poderoso com cara de planilha e um
+serviço de assinatura. A Sonoteca junta o visual de um app de streaming com os seus próprios arquivos:
+sem conta, sem anúncio e sem depender da internet.
 
 ## Por que Sonoteca
 
 Sonoteca é uma [coleção de sons](https://dicionario.priberam.org/sonoteca). O nome diz o que o app guarda: as suas músicas.
 
-## Rotas
+## Instalar
+
+Precisa de Linux com Wayland ou X11, placa com Vulkan, Docker, `mpv` e `ffmpeg`. A compilação usa a imagem
+`blood-lab:0.0.21`, montada pelo `Dockerfile` do [blood-lab](https://github.com/lucaswilliameufrasio/blood-lab).
+
+```sh
+./build.sh           # compila o player, o servidor e o importador
+./sonoteca           # liga o servidor, lê a pasta de músicas e abre
+./sonoteca atalho    # põe no menu de aplicativos
+./sonoteca parar     # desliga o servidor; os dados ficam guardados
+```
+
+A pasta é a Músicas do sistema. Para usar outra: `SONOTECA_FOLDER=/mnt/musicas ./sonoteca`.
+
+A cada abertura o app procura arquivos novos ou alterados. Música apagada do disco continua na lista, porque
+a pasta pode estar num HD desconectado; para tirar essas faixas, com o histórico delas:
+
+```sh
+./sonoteca importar --remover-ausentes
+```
+
+- **Capa**: a que está dentro do arquivo, ou `cover.jpg` e parecidos na pasta.
+- **Letra**: um `.lrc` com o mesmo nome da música, ou a letra gravada no arquivo.
+- **Ouvida**: conta depois da metade da música ou de 4 minutos.
+
+| Tecla | O que faz |
+|---|---|
+| Espaço | Toca e pausa |
+| Ctrl + → e Ctrl + ← | Próxima e anterior |
+| Ctrl + F | Buscar |
+| Alt + ← | Voltar |
+| Esc | Fecha menu, janela ou tela cheia |
+| Dois cliques, clique direito | Toca a faixa; abre o menu dela |
+
+## Como é feito
+
+Player, servidor e importador são escritos em [Blood](https://blood-lang.org). O som sai pelo `mpv` e os
+dados ficam num PostgreSQL 19. O servidor atende só em `127.0.0.1`.
+
+O servidor nasceu também em Rust, com axum + sqlx e com axum + tokio-postgres, para comparar as linguagens
+num serviço de verdade. Um teste de contrato exige respostas idênticas das três versões. As rotas que vieram
+com o player existem só em Blood.
 
 | Rota | O que faz |
 |---|---|
@@ -34,35 +81,23 @@ Sonoteca é uma [coleção de sons](https://dicionario.priberam.org/sonoteca). O
 | `GET /history` | Últimas 50 execuções |
 | `POST /tracks/{id}/plays` | Registra uma execução |
 | `POST /tracks` | Cria ou atualiza uma faixa pelo caminho do arquivo |
+| `GET /library` | Biblioteca inteira de uma vez, para o player |
+| `GET` e `PUT /albums/{id}/cover` | Capa do álbum |
+| `PUT` e `DELETE /tracks/{id}/like` | Curtir e descurtir |
+| `POST /playlists`, `PUT` e `DELETE /playlists/{id}` | Listas |
+| `DELETE /tracks/{id}` | Tira a faixa da biblioteca, sem tocar no arquivo |
 
-## Rodar
-
-Precisa de Docker e da imagem `blood-lab:0.0.21`, montada pelo `Dockerfile` do
-[blood-lab](https://github.com/lucaswilliameufrasio/blood-lab).
+### Desenvolver
 
 ```sh
-./b blood pkg fetch
-./build.sh
-bench/contract.sh        # as três versões respondem igual?
-bench/run.sh 5 5         # espera a máquina sossegar antes de cada medida
-node bench/report.mjs > bench/RESULTADO.md
-bench/chaos.sh 240       # banco caindo, clientes parados, desligamento, carga longa
+./b blood check && ./b blood test
+demo/gerar.sh /tmp/demo && demo/api.sh /tmp/demo      # biblioteca fictícia em 127.0.0.1:8197
+demo/print.sh album escuro tela.png                   # captura uma tela sem abrir janela
+./build.sh comparacao                                 # compila também as versões em Rust
+bench/contract.sh                                     # as três versões respondem igual?
+bench/player.sh /tmp/demo                             # rotas do player e importador
+bench/run.sh 5 5 && node bench/report.mjs > bench/RESULTADO.md
 ```
-
-## Importar músicas
-
-Com o backend no ar e o `ffprobe` instalado:
-
-```console
-$ SONOTECA_URL=http://127.0.0.1:8080 out/importer ~/Músicas
-sem áudio legível: /home/voce/Músicas/quebrada.mp3
-4 faixas na biblioteca, 1 com problema
-```
-
-- Rodar de novo atualiza as faixas pelo caminho do arquivo, sem repetir.
-- Sem etiqueta, o título é o nome do arquivo e o álbum é o nome da pasta.
-- Arquivo apagado do disco continua na biblioteca por enquanto.
-- Em coletânea, vale o artista do álbum; o artista de cada faixa ainda não é guardado.
 
 ## Medição
 
@@ -84,6 +119,8 @@ rotas com banco. Nelas, a vantagem inicial do Blood vinha do sqlx. Sem banco, o 
 
 ## Limites
 
-- Sem autenticação: use só no próprio computador.
+- Sem senha: use só no próprio computador.
+- Ainda não responde às teclas de mídia do teclado, nem reordena fila e listas arrastando.
+- A letra vem só dos seus arquivos; o app não busca na internet.
 - O Blood é pre-alpha, e a criptografia dele não foi auditada.
-- No Blood, `req.param` não decodifica `%XX`. Por isso a busca vai em `?q=`.
+- Testado em um computador só, com CachyOS, KDE e placa NVIDIA.
