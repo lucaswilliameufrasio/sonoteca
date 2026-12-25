@@ -11,6 +11,15 @@ priv const SEARCH: u32 = 4
 priv const HISTORY: u32 = 5
 priv const PLAY: u32 = 6
 priv const SAVE: u32 = 7
+priv const LIBRARY: u32 = 8
+priv const REMOVE: u32 = 9
+priv const LIKE: u32 = 10
+priv const UNLIKE: u32 = 11
+priv const COVER: u32 = 12
+priv const SAVE_COVER: u32 = 13
+priv const NEW_LIST: u32 = 14
+priv const SAVE_LIST: u32 = 15
+priv const REMOVE_LIST: u32 = 16
 
 @derive(std.Json, sql.Row)
 pub struct Track { id: i64, number: i64, title: str, artist: str, album: str, duration_ms: i64, codec: str, play_count: i64 }
@@ -19,10 +28,29 @@ pub struct Track { id: i64, number: i64, title: str, artist: str, album: str, du
 pub struct Play { id: i64, track_id: i64, title: str, artist: str, played_at_ms: i64 }
 
 @derive(std.Json)
-pub struct NewTrack { path: str, title: str, artist: str, album: str, year: i64, number: i64, duration_ms: i64, codec: str }
+pub struct NewTrack { path: str, title: str, artist: str, album: str, year: i64, number: i64, duration_ms: i64, codec: str, track_artist: Option<str> = .None, modified_ms: i64 = 0 }
 
 @derive(std.Json)
 pub struct Saved { id: i64 }
+
+@derive(std.Json, sql.Row)
+pub struct AlbumItem { id: i64, title: str, artist: str, year: i64, has_cover: bool }
+
+/// `artist` só vem quando é diferente do artista do álbum. `last_played_ms` é 0 se nunca tocou.
+@derive(std.Json, sql.Row)
+pub struct TrackItem { id: i64, album_id: i64, number: i64, title: str, artist: str, duration_ms: i64, codec: str, path: str, play_count: i64, liked: bool, added_ms: i64, last_played_ms: i64, modified_ms: i64 }
+
+@derive(std.Json)
+pub struct Playlist { id: i64, name: str, tracks: Vec<i64> }
+
+@derive(std.Json)
+pub struct Library { albums: Vec<AlbumItem>, tracks: Vec<TrackItem>, playlists: Vec<Playlist> }
+
+@derive(std.Json)
+pub struct NewPlaylist { name: str, tracks: Vec<i64> }
+
+@derive(sql.Row)
+struct PlaylistRow { id: i64, name: str, tracks: str }
 
 @derive(std.Json)
 pub struct Counted { play_count: i64 }
@@ -46,15 +74,76 @@ pub fn history() -> Vec<Play> needs { sql.Db } fails { sql.Error } {
 
 /// Soma uma execução e guarda no histórico, na mesma instrução. `None` se a faixa não existe.
 pub fn play(id: i64) -> Option<Counted> needs { sql.Db } fails { sql.Error } {
-    let .Some(play_count) = sql"WITH t AS (UPDATE tracks SET play_count = play_count + 1 WHERE id = $id RETURNING id, play_count), p AS (INSERT INTO plays (track_id) SELECT id FROM t) SELECT play_count FROM t".scalar_opt<i64>()? else { return .None }
+    let .Some(play_count) = sql"WITH t AS (UPDATE tracks SET play_count = play_count + 1, last_played_at = now() WHERE id = $id RETURNING id, play_count), p AS (INSERT INTO plays (track_id) SELECT id FROM t) SELECT play_count FROM t".scalar_opt<i64>()? else { return .None }
     .Some(Counted { play_count })
 }
 
 /// Cria ou atualiza a faixa pelo caminho do arquivo, junto com artista e álbum.
 pub fn save(n: NewTrack) -> Saved needs { sql.Db } fails { sql.Error } {
-    let id = sql"WITH a AS (INSERT INTO artists (name) VALUES (${n.artist}) ON CONFLICT (name) DO UPDATE SET name = excluded.name RETURNING id), l AS (INSERT INTO albums (artist_id, title, year) SELECT id, ${n.album}, ${n.year} FROM a ON CONFLICT (artist_id, title) DO UPDATE SET year = excluded.year RETURNING id) INSERT INTO tracks (album_id, number, title, duration_ms, codec, path) SELECT id, ${n.number}, ${n.title}, ${n.duration_ms}, ${n.codec}, ${n.path} FROM l ON CONFLICT (path) DO UPDATE SET album_id = excluded.album_id, number = excluded.number, title = excluded.title, duration_ms = excluded.duration_ms, codec = excluded.codec RETURNING id".scalar<i64>()?
+    let id = sql"WITH a AS (INSERT INTO artists (name) VALUES (${n.artist}) ON CONFLICT (name) DO UPDATE SET name = excluded.name RETURNING id), l AS (INSERT INTO albums (artist_id, title, year) SELECT id, ${n.album}, ${n.year} FROM a ON CONFLICT (artist_id, title) DO UPDATE SET year = excluded.year RETURNING id) INSERT INTO tracks (album_id, number, title, duration_ms, codec, path, artist, modified_ms) SELECT id, ${n.number}, ${n.title}, ${n.duration_ms}, ${n.codec}, ${n.path}, ${n.track_artist}, ${n.modified_ms} FROM l ON CONFLICT (path) DO UPDATE SET album_id = excluded.album_id, number = excluded.number, title = excluded.title, duration_ms = excluded.duration_ms, codec = excluded.codec, artist = excluded.artist, modified_ms = excluded.modified_ms RETURNING id".scalar<i64>()?
     Saved { id }
 }
+
+/// A biblioteca inteira de uma vez: o player filtra, ordena e busca na memória dele.
+pub fn library() -> Library needs { sql.Db } fails { sql.Error } {
+    // Álbum que ficou sem faixa (etiqueta corrigida, arquivo removido) não aparece.
+    let albums = sql"SELECT l.id, l.title, a.name AS artist, l.year, EXISTS (SELECT 1 FROM covers c WHERE c.album_id = l.id) AS has_cover FROM albums l JOIN artists a ON a.id = l.artist_id WHERE EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = l.id) ORDER BY lower(a.name), l.year, l.id".query_as<AlbumItem>()?
+    let tracks = sql"SELECT id, album_id, number, title, coalesce(artist, '') AS artist, duration_ms, codec, path, play_count, liked, (extract(epoch FROM added_at) * 1000)::bigint AS added_ms, coalesce((extract(epoch FROM last_played_at) * 1000)::bigint, 0) AS last_played_ms, modified_ms FROM tracks ORDER BY album_id, number, path".query_as<TrackItem>()?
+    let rows = sql"SELECT p.id, p.name, coalesce(string_agg(t.track_id::text, ',' ORDER BY t.position), '') AS tracks FROM playlists p LEFT JOIN playlist_tracks t ON t.playlist_id = p.id GROUP BY p.id ORDER BY lower(p.name), p.id".query_as<PlaylistRow>()?
+    let playlists: Vec<Playlist> = []
+    for r in rows { playlists.push(Playlist { id: r.id, name: r.name.clone(), tracks: ids(r.tracks) }) }
+    Library { albums, tracks, playlists }
+}
+
+/// `1,2,3` em números. O que não for número fica de fora.
+pub fn ids(text: str) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for part in std.text.split(text, ",") {
+        let id = std.text.parse_i64(part) catch { _ => continue }
+        out.push(id)
+    }
+    out
+}
+
+/// Tira a faixa da biblioteca, com histórico e lugar nas listas. O arquivo não é tocado.
+pub fn remove(id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"DELETE FROM tracks WHERE id = $id RETURNING id".scalar_opt<i64>()? is .Some(_)
+}
+
+pub fn like(id: i64, liked: bool) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"UPDATE tracks SET liked = $liked WHERE id = $id RETURNING id".scalar_opt<i64>()? is .Some(_)
+}
+
+pub fn cover(album: i64) -> Option<Vec<u8>> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT image FROM covers WHERE album_id = $album".scalar_opt<Vec<u8>>()?
+}
+
+/// Guarda a capa do álbum da faixa `track`.
+pub fn save_cover(track: i64, image: Vec<u8>) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"INSERT INTO covers (album_id, image) SELECT album_id, $image FROM tracks WHERE id = $track ON CONFLICT (album_id) DO UPDATE SET image = excluded.image RETURNING album_id".scalar_opt<i64>()? is .Some(_)
+}
+
+/// Troca nome e faixas da lista `id`, ou cria uma quando `id` é 0. Faixa que não existe é ignorada.
+pub fn save_playlist(id: i64, list: NewPlaylist) -> Option<Saved> needs { sql.Db } fails { sql.Error } {
+    let text = std.json.encode(list.tracks)
+    let saved = if id == 0 {
+        sql"INSERT INTO playlists (name) VALUES (${list.name}) RETURNING id".scalar_opt<i64>()?
+    } else {
+        sql"UPDATE playlists SET name = ${list.name} WHERE id = $id RETURNING id".scalar_opt<i64>()?
+    }
+    let .Some(list_id) = saved else { return .None }
+    let _ = sql"WITH novo AS (SELECT o.n, t.id FROM json_array_elements_text($text::json) WITH ORDINALITY o(v, n) JOIN tracks t ON t.id = o.v::bigint), posto AS (INSERT INTO playlist_tracks (playlist_id, position, track_id) SELECT $list_id, n, id FROM novo ON CONFLICT (playlist_id, position) DO UPDATE SET track_id = excluded.track_id RETURNING 1), tirado AS (DELETE FROM playlist_tracks WHERE playlist_id = $list_id AND position NOT IN (SELECT n FROM novo) RETURNING 1) SELECT count(*) FROM posto".scalar<i64>()?
+    .Some(Saved { id: list_id })
+}
+
+pub fn remove_playlist(id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"DELETE FROM playlists WHERE id = $id RETURNING id".scalar_opt<i64>()? is .Some(_)
+}
+
+priv fn done(found: bool) -> http.Response { empty(if found { 204 } else { 404 }) }
+
+/// A importação só envia JPEG; conferir o começo evita guardar outra coisa como capa.
+pub fn is_jpeg(b: [u8]) -> bool { b.len > 3 && b[0] == 0xff && b[1] == 0xd8 && b[2] == 0xff }
 
 priv fn empty(status: u16) -> http.Response { http.Response.text(status, "") }
 
@@ -71,7 +160,27 @@ priv fn answer(route: u32, req: http.Request) -> http.Response needs { sql.Db } 
         let n = req.json<NewTrack>() catch { _ => return empty(400) }
         return http.Response.json(200, save(n)?)
     }
+    if route == LIBRARY { return http.Response.json(200, library()?) }
+    if route == NEW_LIST {
+        let list = req.json<NewPlaylist>() catch { _ => return empty(400) }
+        return match save_playlist(0, list)? { .Some(s) => http.Response.json(200, s), .None => empty(404) }
+    }
     let id = std.text.parse_i64(req.param(0) ?? "") catch { _ => return empty(400) }
+    if route == REMOVE { return done(remove(id)?) }
+    if route == LIKE { return done(like(id, true)?) }
+    if route == UNLIKE { return done(like(id, false)?) }
+    if route == COVER {
+        return match cover(id)? { .Some(b) => http.Response.bytes(200, b).with_content_type("image/jpeg"), .None => empty(404) }
+    }
+    if route == SAVE_COVER {
+        if !is_jpeg(req.body_bytes()) { return empty(400) }
+        return done(save_cover(id, std.slice.to_vec(req.body_bytes()))?)
+    }
+    if route == SAVE_LIST {
+        let list = req.json<NewPlaylist>() catch { _ => return empty(400) }
+        return match save_playlist(id, list)? { .Some(s) => http.Response.json(200, s), .None => empty(404) }
+    }
+    if route == REMOVE_LIST { return done(remove_playlist(id)?) }
     if route == ARTIST { return http.Response.json(200, artist_tracks(id)?) }
     if route == TRACK {
         return match track(id)? { .Some(t) => http.Response.json(200, t), .None => empty(404) }
@@ -108,6 +217,15 @@ pub layer Routes: http.Exchange needs { sql.Db, std.sys.Stdio } {
         b.add_with_plan(http.Method.Get, "/history", HISTORY, http.BodyPlan.Worker {})?
         b.add_with_plan(http.Method.Post, "/tracks/{id}/plays", PLAY, http.BodyPlan.Worker {})?
         b.add_with_plan(http.Method.Post, "/tracks", SAVE, http.BodyPlan.Worker { max_bytes: .Some(16_384) })?
+        b.add_with_plan(http.Method.Get, "/library", LIBRARY, http.BodyPlan.Worker {})?
+        b.add_with_plan(http.Method.Delete, "/tracks/{id}", REMOVE, http.BodyPlan.Worker {})?
+        b.add_with_plan(http.Method.Put, "/tracks/{id}/like", LIKE, http.BodyPlan.Worker {})?
+        b.add_with_plan(http.Method.Delete, "/tracks/{id}/like", UNLIKE, http.BodyPlan.Worker {})?
+        b.add_with_plan(http.Method.Get, "/albums/{id}/cover", COVER, http.BodyPlan.Worker {})?
+        b.add_with_plan(http.Method.Put, "/tracks/{id}/cover", SAVE_COVER, http.BodyPlan.Worker { max_bytes: .Some(2_097_152) })?
+        b.add_with_plan(http.Method.Post, "/playlists", NEW_LIST, http.BodyPlan.Worker { max_bytes: .Some(1_048_576) })?
+        b.add_with_plan(http.Method.Put, "/playlists/{id}", SAVE_LIST, http.BodyPlan.Worker { max_bytes: .Some(1_048_576) })?
+        b.add_with_plan(http.Method.Delete, "/playlists/{id}", REMOVE_LIST, http.BodyPlan.Worker {})?
     }
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {

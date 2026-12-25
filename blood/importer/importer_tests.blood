@@ -23,3 +23,24 @@ test "só extensões de áudio" {
     assert !is_audio("/m/capa.jpg")
     assert !is_audio("/m/flac")
 }
+
+test "coletânea guarda o artista da faixa e o do álbum" {
+    let .Some(t) = track("/m/c/1.flac", "codec_name=flac\nTAG:album_artist=Vários\nTAG:artist=Caio Norte\n") else { assert false; return }
+    assert t.artist == "Vários"
+    assert t.track_artist == .Some("Caio Norte")
+    let .Some(u) = track("/m/c/2.mp3", "codec_name=mp3\nTAG:compilation=1\nTAG:artist=Dora Alves\n") else { assert false; return }
+    assert u.artist == "Vários artistas"
+    assert u.track_artist == .Some("Dora Alves")
+}
+
+test "capa solta na pasta" {
+    assert is_cover("/m/a/Folder.JPG")
+    assert is_cover("/m/a/capa.png")
+    assert !is_cover("/m/a/encarte.jpg")
+    assert !is_cover("/m/a/cover.txt")
+}
+
+test "faixa de outra pasta não conta como ausente" {
+    assert inside("/m/rock", "/m/rock/a.mp3")
+    assert !inside("/m/rock", "/m/rock 2/a.mp3")
+}

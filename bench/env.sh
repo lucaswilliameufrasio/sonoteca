@@ -14,10 +14,10 @@ db_up() {
     -e POSTGRES_USER=music -e POSTGRES_PASSWORD=local -e POSTGRES_DB=music \
     postgres:19.0-trixie -c shared_buffers=1GB -c max_connections=100 >/dev/null
   until docker exec mb-db pg_isready -h 127.0.0.1 -U music -q; do sleep .3; done
-  docker exec -i mb-db psql -qX -v ON_ERROR_STOP=1 -U music < "$root/migrations/20261224090000_create_library.up.sql"
+  for m in "$root"/migrations/*.up.sql; do docker exec -i mb-db psql -qX -v ON_ERROR_STOP=1 -U music < "$m"; done
   docker exec -i mb-db psql -qX -v ON_ERROR_STOP=1 -U music < "$root/bench/seed.sql" >/dev/null
 }
-db_reset() { docker exec -i mb-db psql -qX -v ON_ERROR_STOP=1 -U music -c 'TRUNCATE artists, albums, tracks, plays RESTART IDENTITY' && docker exec -i mb-db psql -qX -v ON_ERROR_STOP=1 -U music < "$root/bench/seed.sql" >/dev/null; }
+db_reset() { docker exec -i mb-db psql -qX -v ON_ERROR_STOP=1 -U music -c 'TRUNCATE artists, albums, tracks, plays, covers, playlists, playlist_tracks RESTART IDENTITY' && docker exec -i mb-db psql -qX -v ON_ERROR_STOP=1 -U music < "$root/bench/seed.sql" >/dev/null; }
 
 # app_up blood|rust|raw [variáveis -e ...]
 app_up() {

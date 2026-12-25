@@ -1,7 +1,9 @@
 /// Importador: percorre uma pasta, lê as etiquetas com o `ffprobe` e envia cada faixa ao backend.
 ///
-/// Uso: `importer PASTA`. O backend fica em `SONOTECA_URL` (padrão `http://127.0.0.1:8080`). Rodar de
-/// novo atualiza as faixas pelo caminho do arquivo, sem repetir. Nada é apagado, nem no disco.
+/// Uso: `importer [--remover-ausentes] PASTA`. O backend fica em `SONOTECA_URL` (padrão
+/// `http://127.0.0.1:8180`). Rodar de novo lê só o que é novo ou mudou no disco. Com
+/// `--remover-ausentes`, tira da biblioteca as faixas da pasta cujo arquivo sumiu, junto com o
+/// histórico delas. Os arquivos nunca são tocados.
 namespace importer
 
 priv const AUDIO: [str; 10] = ["flac", "mp3", "opus", "ogg", "m4a", "aac", "wav", "wv", "ape", "aiff"]
@@ -9,7 +11,31 @@ priv const BATCH: u64 = 64
 priv const WIDTH: u64 = 8
 
 @derive(Eq, Show, std.Json)
-pub struct Track { path: str, title: str, artist: str, album: str, year: i64, number: i64, duration_ms: i64, codec: str }
+pub struct Track { path: str, title: str, artist: str, album: str, year: i64, number: i64, duration_ms: i64, codec: str, track_artist: Option<str> = .None, modified_ms: i64 = 0 }
+
+@derive(std.Json)
+struct Saved { id: i64 }
+@derive(std.Json)
+struct Album { id: i64, has_cover: bool }
+@derive(std.Json)
+struct Known { id: i64, album_id: i64, path: str, modified_ms: i64 }
+/// Só o que interessa aqui da resposta de `/library`.
+@derive(std.Json)
+struct Library { albums: Vec<Album>, tracks: Vec<Known> }
+
+priv const COVER_NAMES: [str; 6] = ["cover", "folder", "front", "capa", "album", "albumart"]
+
+/// Imagem de capa solta na pasta, como `cover.jpg` ou `Folder.png`.
+pub fn is_cover(path: str) -> bool {
+    let ext = std.path.extension(path) catch { _ => return false }
+    let file = std.path.file_name(path) catch { _ => return false }
+    let image = false
+    for known in ["jpg", "jpeg", "png", "webp"] { if std.text.eq_ignore_ascii_case(ext, known) { image = true } }
+    if !image { return false }
+    let stem = file[0..file.len - ext.len - 1]
+    for known in COVER_NAMES { if std.text.eq_ignore_ascii_case(stem, known) { return true } }
+    false
+}
 
 pub fn is_audio(path: str) -> bool {
     let ext = std.path.extension(path) catch { _ => return false }
@@ -66,16 +92,20 @@ pub fn track(path: str, output: str) -> Option<Track> {
     let file = std.path.file_name(path) ?? path
     let ext = std.path.extension(path) ?? ""
     let stem = if ext == "" { file.clone() } else { file[0..file.len - ext.len - 1].clone() }
+    let performer = value(output, "TAG:artist")
+    let owner = value(output, "TAG:album_artist") ?? value(output, "TAG:albumartist") ?? if value(output, "TAG:compilation") == .Some("1") { "Vários artistas" } else { performer.clone() ?? "Artista desconhecido" }
+    let track_artist: Option<str> = if performer is .Some(p) && p != owner { .Some(p.clone()) } else { .None }
     let folder = std.path.file_name(std.path.parent(path) ?? "") ?? "Sem álbum"
     .Some(Track {
         path: path.clone(),
         title: value(output, "TAG:title") ?? stem,
-        artist: value(output, "TAG:album_artist") ?? value(output, "TAG:albumartist") ?? value(output, "TAG:artist") ?? "Artista desconhecido",
+        artist: owner,
         album: value(output, "TAG:album") ?? folder,
         year: leading_number(value(output, "TAG:date") ?? value(output, "TAG:year") ?? ""),
         number: leading_number(value(output, "TAG:track") ?? value(output, "TAG:tracknumber") ?? ""),
         duration_ms: milliseconds(value(output, "duration") ?? ""),
         codec,
+        track_artist,
     })
 }
 
@@ -88,56 +118,138 @@ priv fn probe(path: str) -> std.sys.Command {
     cmd
 }
 
-/// Código da resposta. Falha quando o backend não responde.
-pub fn send(url: str, t: Track) -> u16 needs { http.Client } fails { http.ClientError } {
-    http.Client.execute(http.ClientRequest.post("$url/tracks").with_json(t))?.status
+/// A imagem do arquivo em JPEG quadrado de 640 px. Vale para capa embutida e para imagem solta.
+priv fn cover_command(path: str) -> std.sys.Command {
+    let cmd = std.sys.argv_command(["ffmpeg", "-nostdin", "-v", "error", "-i", "file:$path", "-map", "0:v:0", "-frames:v", "1", "-vf", "scale=640:640:force_original_aspect_ratio=increase,crop=640:640", "-c:v", "mjpeg", "-q:v", "4", "-f", "image2pipe", "pipe:1"])
+    cmd.stdout = std.sys.Stream.Capture
+    cmd.timeout_ns = 20_000_000_000
+    cmd
+}
+
+/// Falha quando o backend não responde ou recusa.
+priv fn call(req: http.ClientRequest) -> http.ClientResponse needs { http.Client } fails { http.ClientError } {
+    http.Client.execute(req)?.filter_status_ok()?
+}
+
+/// Procura a capa na pasta e depois no próprio arquivo. `false` se nenhuma serviu.
+priv fn send_cover(url: str, track_id: i64, sources: Vec<str>) -> bool needs { http.Client, std.sys.Process } fails { http.ClientError, std.sys.IoError } {
+    for source in sources {
+        let out = std.sys.run_bytes(cover_command(source), 2_097_152)?
+        if out.truncated || out.stdout.len() == 0 { continue }
+        let _ = call(http.ClientRequest.put("$url/tracks/$track_id/cover").with_bytes_body(move out.stdout))?
+        return true
+    }
+    false
+}
+
+/// Se `path` está dentro de `root`.
+pub fn inside(root: str, path: str) -> bool {
+    let base = if root.ends_with("/") { root.clone() } else { "$root/" }
+    path.starts_with(base)
+}
+
+priv fn import(url: str, root: str, remove_missing: bool) -> u8 needs { std.sys.Host, http.Client } fails { http.ClientError, std.sys.IoError } {
+    let report = std.fs_ops.walk_dir_report(root)?
+    for dir in report.skipped { std.sys.Stdio.eprintln("não consegui abrir a pasta: $dir") }
+    let library = call(http.ClientRequest.get("$url/library").with_max_response_bytes(268_435_456))?.json<Library>()?
+    let known: Map<str, u64> = Map.new<str, u64>()
+    for i in 0..library.tracks.len() { known.insert(library.tracks[i].path.clone(), i) }
+    let covered: Map<i64, bool> = Map.new<i64, bool>()
+    for a in library.albums { covered.insert(a.id, a.has_cover) }
+
+    let files: Vec<str> = []
+    let times: Vec<i64> = []
+    let present: Map<str, bool> = Map.new<str, bool>()
+    let folder_cover: Map<str, str> = Map.new<str, str>()
+    let unchanged: u64 = 0
+    for e in report.entries {
+        if e.is_dir { continue }
+        if is_cover(e.path) { folder_cover.insert(std.path.parent(e.path) ?? "", e.path.clone()) }
+        if !is_audio(e.path) { continue }
+        present.insert(e.path.clone(), true)
+        let modified = std.sys.Fs.stat(e.path)?.modified.ns / 1_000_000
+        if known.get_cloned(e.path) is .Some(i) && library.tracks[i].modified_ms == modified {
+            unchanged += 1
+            continue
+        }
+        files.push(e.path.clone())
+        times.push(modified)
+    }
+
+    let saved: u64 = 0
+    let failed: u64 = 0
+    // Um álbum pode ter faixas em mais de uma pasta: cada par álbum e pasta é tentado uma vez.
+    let tried: Map<str, bool> = Map.new<str, bool>()
+    let at: u64 = 0
+    while at < files.len() {
+        let end = std.num.min<u64>(at + BATCH, files.len())
+        let commands: Vec<std.sys.Command> = []
+        for i in at..end { commands.push(probe(files[i])) }
+        let outputs = std.sys.run_batch(commands, WIDTH)?
+        for i in at..end {
+            let .Some(t) = track(files[i], outputs[i - at].stdout) else {
+                failed += 1
+                std.sys.Stdio.eprintln("sem áudio legível: ${files[i]}")
+                continue
+            }
+            t.modified_ms = times[i]
+            let answer = http.Client.execute(http.ClientRequest.post("$url/tracks").with_json(t))?
+            if answer.status != 200 {
+                failed += 1
+                std.sys.Stdio.eprintln("o backend recusou (${answer.status}): ${files[i]}")
+                continue
+            }
+            saved += 1
+            let id = answer.json<Saved>()?.id
+            let folder = std.path.parent(files[i]) ?? ""
+            let key = "$folder\n${t.artist}\n${t.album}"
+            let has_cover = if known.get_cloned(files[i]) is .Some(k) { covered.get_cloned(library.tracks[k].album_id) ?? false } else { false }
+            if has_cover || tried.contains(key) { continue }
+            let sources: Vec<str> = []
+            if folder_cover.get_cloned(folder) is .Some(image) { sources.push(image.clone()) }
+            sources.push(files[i].clone())
+            // Sem capa nesta faixa, a próxima do álbum ainda pode ter uma embutida.
+            if send_cover(url, id, sources)? { tried.insert(key, true) }
+        }
+        at = end
+    }
+
+    let missing: Vec<i64> = []
+    for t in library.tracks {
+        if inside(root, t.path) && !present.contains(t.path) { missing.push(t.id) }
+    }
+    // Pasta que não abriu ou veio sem nenhuma música pode ser disco desmontado: não remove nada.
+    let safe = report.skipped.len() == 0 && present.len() > 0
+    let removed: u64 = 0
+    if remove_missing && safe {
+        for id in missing {
+            let _ = call(http.ClientRequest.delete("$url/tracks/$id"))?
+            removed += 1
+        }
+    }
+    std.sys.Stdio.write_out("$saved faixas lidas, $unchanged sem mudança, $failed com problema, ${missing.len()} sem arquivo, $removed removidas\n")?
+    if failed == 0 { 0 } else { 1 }
 }
 
 pub fn main() -> u8 fails { std.sys.IoError } {
     // O backend roda no próprio computador, sem TLS.
     provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
-        let .Some(root) = std.sys.Env.arg(0) else {
-            std.sys.Stdio.eprintln("uso: importer PASTA")
+        let first = std.sys.Env.arg(0) ?? ""
+        let remove_missing = first == "--remover-ausentes"
+        let .Some(root) = std.sys.Env.arg(if remove_missing { 1 } else { 0 }) else {
+            std.sys.Stdio.eprintln("uso: importer [--remover-ausentes] PASTA")
             return 2
         }
-        let url = std.sys.Env.var("SONOTECA_URL") ?? "http://127.0.0.1:8080"
-        let report = std.fs_ops.walk_dir_report(std.path.join(std.sys.Env.var("PWD") ?? "", root))?
-        for dir in report.skipped { std.sys.Stdio.eprintln("não consegui abrir a pasta: $dir") }
-        let files: Vec<str> = []
-        for e in report.entries {
-            if !e.is_dir && is_audio(e.path) { files.push(e.path.clone()) }
+        let url = std.sys.Env.var("SONOTECA_URL") ?? "http://127.0.0.1:8180"
+        try { import(url, std.path.join(std.sys.Env.var("PWD") ?? "", root), remove_missing)? } catch {
+            std.sys.IoError { kind, path, .. } => {
+                std.sys.Stdio.eprintln("erro ao ler $path: $kind")
+                1
+            },
+            e => {
+                std.sys.Stdio.eprintln("sem resposta do backend em $url: $e")
+                1
+            },
         }
-        let saved: u64 = 0
-        let failed: u64 = 0
-        let at: u64 = 0
-        while at < files.len() {
-            let end = std.num.min<u64>(at + BATCH, files.len())
-            let commands: Vec<std.sys.Command> = []
-            for i in at..end { commands.push(probe(files[i])) }
-            let outputs = std.sys.run_batch(commands, WIDTH)?
-            for i in at..end {
-                match track(files[i], outputs[i - at].stdout) {
-                    .Some(t) => {
-                        let status = send(url, t) catch {
-                            e => {
-                                std.sys.Stdio.eprintln("sem resposta do backend em $url: $e")
-                                return 1
-                            }
-                        }
-                        if status == 200 { saved += 1 } else {
-                            failed += 1
-                            std.sys.Stdio.eprintln("o backend recusou ($status): ${files[i]}")
-                        }
-                    },
-                    .None => {
-                        failed += 1
-                        std.sys.Stdio.eprintln("sem áudio legível: ${files[i]}")
-                    },
-                }
-            }
-            at = end
-        }
-        std.sys.Stdio.write_out("$saved faixas na biblioteca, $failed com problema\n")?
-        if failed == 0 { 0 } else { 1 }
     }
 }

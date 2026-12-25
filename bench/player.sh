@@ -1,0 +1,32 @@
+#!/bin/bash
+# Confere importador e rotas do player de ponta a ponta. Uso: bench/player.sh PASTA_DE_DEMONSTRACAO
+set -euo pipefail
+. "$(dirname "$0")/env.sh"
+trap down EXIT
+demo=$(realpath "$1"); music=$(mktemp -d); cp -r "$demo/Lia Farol" "$demo/Mara Lins" "$music/"; trap 'down; rm -rf "$music"' EXIT
+db_up; docker exec -i mb-db psql -qX -U music -c 'TRUNCATE artists, albums, tracks, plays, covers, playlists, playlist_tracks RESTART IDENTITY'
+app_up blood
+u=http://127.0.0.1:$PORT; export SONOTECA_URL=$u
+code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+is() { [ "$2" = "$3" ] && echo "ok: $1" || { echo "FALHOU: $1: esperado '$3', veio '$2'"; exit 1; }; }
+lib() { curl -s $u/library | jq -c "$1"; }
+is "primeira importação" "$("$root/out/importer" "$music")" "17 faixas lidas, 0 sem mudança, 0 com problema, 0 sem arquivo, 0 removidas"
+is "segunda não relê" "$("$root/out/importer" "$music")" "0 faixas lidas, 17 sem mudança, 0 com problema, 0 sem arquivo, 0 removidas"
+is "álbuns com capa" "$(lib '[(.albums|length), ([.albums[]|select(.has_cover)]|length)]')" "[4,4]"
+album=$(lib '.albums[0].id'); curl -s $u/albums/$album/cover | file - | grep -q '640x640' && echo "ok: capa em 640 px"
+is "capa inválida" "$(code -XPUT --data-binary 'texto' $u/tracks/1/cover)" 400
+is "curtir" "$(code -XPUT $u/tracks/1/like)$(lib '.tracks[]|select(.id==1).liked')" 204true
+is "descurtir" "$(code -XDELETE $u/tracks/1/like)$(lib '.tracks[]|select(.id==1).liked')" 204false
+is "curtir faixa que não existe" "$(code -XPUT $u/tracks/999/like)" 404
+is "criar lista" "$(curl -s -XPOST -H 'content-type: application/json' -d '{"name":"Pra dirigir","tracks":[3,1,999,2]}' $u/playlists)" '{"id":1}'
+is "ordem da lista, sem a faixa inexistente" "$(lib '.playlists')" '[{"id":1,"name":"Pra dirigir","tracks":[3,1,2]}]'
+is "editar lista" "$(code -XPUT -H 'content-type: application/json' -d '{"name":"Estrada","tracks":[2]}' $u/playlists/1)$(lib '.playlists[0]')" '200{"id":1,"name":"Estrada","tracks":[2]}'
+curl -s -o /dev/null -XPOST $u/tracks/2/plays; is "tocar marca a data" "$(lib '.tracks[]|select(.id==2)|[.play_count, .last_played_ms>0]')" '[1,true]'
+gone=$(lib '.tracks[]|select(.id==2).path' | jq -r .); rm "$gone"
+is "sumiu do disco" "$("$root/out/importer" "$music")" "0 faixas lidas, 16 sem mudança, 0 com problema, 1 sem arquivo, 0 removidas"
+is "remover ausentes" "$("$root/out/importer" --remover-ausentes "$music")" "0 faixas lidas, 16 sem mudança, 0 com problema, 1 sem arquivo, 1 removidas"
+is "lista sem a faixa removida" "$(lib '.playlists[0].tracks')" '[]'
+rm -rf "${music:?}"/*; is "pasta vazia não apaga a biblioteca" "$("$root/out/importer" --remover-ausentes "$music")" "0 faixas lidas, 0 sem mudança, 0 com problema, 16 sem arquivo, 0 removidas"
+is "apagar lista" "$(code -XDELETE $u/playlists/1)$(lib '.playlists')" '204[]'
+docker exec -i mb-db psql -qX -v ON_ERROR_STOP=1 -U music < "$root/migrations/20261224180000_add_player_data.down.sql"
+docker exec -i mb-db psql -qX -v ON_ERROR_STOP=1 -U music < "$root/migrations/20261224180000_add_player_data.up.sql" && echo "ok: migração desce e sobe"
