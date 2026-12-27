@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key><string>pt-BR</string>
+  <key>CFBundleDisplayName</key><string>Sonoteca</string>
+  <key>CFBundleExecutable</key><string>abrir</string>
+  <key>CFBundleIconFile</key><string>sonoteca</string>
+  <key>CFBundleIdentifier</key><string>com.lucaseufrasio.sonoteca</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>CFBundleName</key><string>Sonoteca</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>@VERSAO@</string>
+  <key>CFBundleVersion</key><string>@VERSAO@</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
+  <key>LSMinimumSystemVersion</key><string>15.0</string>
+  <!-- Quem o Finder abre é o script que liga o banco. Ele fica fora do Dock; a janela, que é outro processo, entra sozinha. -->
+  <key>LSUIElement</key><true/>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSDesktopFolderUsageDescription</key><string>Para ler as músicas que você adicionou.</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>Para ler as músicas que você adicionou.</string>
+  <key>NSDownloadsFolderUsageDescription</key><string>Para ler as músicas que você adicionou.</string>
+  <key>NSNetworkVolumesUsageDescription</key><string>Para ler as músicas que você adicionou.</string>
+  <key>NSRemovableVolumesUsageDescription</key><string>Para ler as músicas que você adicionou.</string>
+</dict>
+</plist>

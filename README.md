@@ -1,6 +1,6 @@
 # Sonoteca
 
-Player de música para a sua coleção de arquivos, no Linux. Você adiciona pastas ou músicas de qualquer lugar e ele cuida de capas,
+Player de música para a sua coleção de arquivos, no Linux e no Mac. Você adiciona pastas ou músicas de qualquer lugar e ele cuida de capas,
 fila, listas, curtidas, letras e histórico, tudo no seu computador.
 
 ![Início, com atalhos, álbuns recentes e a fila ao lado](docs/telas/inicio.png)
@@ -31,25 +31,48 @@ Sonoteca é uma [coleção de sons](https://dicionario.priberam.org/sonoteca). O
 
 ## Instalar
 
-Para Linux de 64 bits, com `mpv` e `ffmpeg`. Os arquivos ficam nas
+Para Linux (x86_64 e arm64) e Mac com Apple Silicon, com `mpv` e `ffmpeg`. Os arquivos ficam nas
 [releases](https://github.com/lucaswilliameufrasio/sonoteca/releases/latest).
 
 ```sh
 curl -fsSL https://github.com/lucaswilliameufrasio/sonoteca/releases/latest/download/sonoteca-installer.sh | sh
 ```
 
-O instalador não pede senha, confere o arquivo baixado e põe a Sonoteca no menu. Rodar de novo atualiza.
+O instalador descobre o seu sistema, não pede senha e confere o arquivo baixado. Rodar de novo atualiza.
 
-| Outra forma | Como |
+| Sistema | O que precisa ter |
 |---|---|
-| Ubuntu 24.04, Debian 13 ou mais novos | Baixe o `.deb` e rode `sudo apt install ./sonoteca_*_amd64.deb`, que já traz `mpv` e `ffmpeg` |
-| Sem instalar | Baixe o `.AppImage`, marque como executável e abra |
+| Linux x86_64 | glibc 2.38, processador com AVX2 e placa com Vulkan |
+| Linux arm64 | glibc 2.38, processador ARMv8.2 com dotprod (Raspberry Pi 5 serve, o 4 não) e placa com Vulkan |
+| Mac com Apple Silicon | macOS 15 ou mais novo. `mpv` e `ffmpeg` vêm do [Homebrew](https://brew.sh): `brew install mpv ffmpeg` |
 
-Precisa de glibc 2.38, processador com AVX2 e placa com Vulkan. O banco de dados vai junto, liga quando o app abre
-e desliga quando ele fecha. Seus dados ficam em `~/.local/share/sonoteca`.
+O banco de dados vai junto, liga quando o app abre e desliga quando ele fecha. Seus dados ficam em `~/.local/share/sonoteca`,
+também no Mac.
 
-Para remover a versão do instalador: `rm -r ~/.local/share/sonoteca-app ~/.local/bin/sonoteca
-~/.local/share/applications/sonoteca.desktop`. A biblioteca só some se você apagar também `~/.local/share/sonoteca`.
+### Outras formas no Linux
+
+| Forma | Como |
+|---|---|
+| Ubuntu 24.04, Debian 13 ou mais novos | Baixe o `.deb` (`amd64` ou `arm64`) e rode `sudo apt install ./sonoteca_*.deb`, que já traz `mpv` e `ffmpeg` |
+| Sem instalar | Baixe o `.AppImage` (`x86_64` ou `aarch64`), marque como executável e abra |
+
+### Baixar pelo navegador no Mac
+
+O app não tem certificado pago da Apple. Por isso o macOS bloqueia a primeira abertura de quem baixou o `.dmg` ou o `.app.zip`
+pelo navegador. Quem usa o instalador acima não passa por isso.
+
+1. Abra o `.dmg` e arraste a Sonoteca para Aplicativos.
+2. Abra a Sonoteca. O macOS avisa que não conseguiu verificar o app. Feche o aviso.
+3. Em **Ajustes do Sistema > Privacidade e Segurança**, desça até o aviso sobre a Sonoteca e clique em **Abrir Mesmo Assim**.
+
+O macOS também pergunta se a Sonoteca pode ler Downloads, Documentos ou um disco externo, quando há músicas lá.
+
+### Remover
+
+- Linux, versão do instalador: `rm -r ~/.local/share/sonoteca-app ~/.local/bin/sonoteca ~/.local/share/applications/sonoteca.desktop`
+- Mac: `rm -r ~/Applications/Sonoteca.app ~/.local/bin/sonoteca`
+
+A biblioteca só some se você apagar também `~/.local/share/sonoteca`.
 
 ## Usar
 
@@ -78,6 +101,8 @@ sonoteca importar --remover-ausentes /mnt/hd/musicas
 | Alt + ← | Voltar |
 | Esc | Fecha menu, janela ou tela cheia |
 | Dois cliques, clique direito | Toca a faixa; abre o menu dela |
+
+No Mac, use Command no lugar de Ctrl e Option no lugar de Alt.
 
 ## No celular
 
@@ -123,8 +148,8 @@ com o player existem só em Blood.
 
 ### Desenvolver
 
-A compilação roda em contêiner, com a imagem `blood-lab:0.0.21`, montada pelo `Dockerfile` do
-[blood-lab](https://github.com/lucaswilliameufrasio/blood-lab).
+No Linux, a compilação roda em contêiner, com a imagem do `Dockerfile`. No Mac, roda direto no sistema e precisa só das
+Command Line Tools da Apple; o empacotamento usa também o `librsvg` do Homebrew. Cada pacote sai na arquitetura de quem compila.
 
 ```sh
 ./build.sh && ./sonoteca                              # compila e abre
@@ -136,8 +161,14 @@ demo/print.sh album escuro tela.png                   # captura uma tela sem abr
 bench/contract.sh                                     # as três versões respondem igual?
 bench/player.sh /tmp/demo                             # rotas do player e importador
 bench/celular.sh /tmp/demo                            # acesso do celular, de ponta a ponta
+bench/pacote.sh /opt/sonoteca/sonoteca /tmp/demo prints   # pacote instalado: janela, som e desligamento
 bench/run.sh 5 5 && node bench/report.mjs > bench/RESULTADO.md
 ```
+
+### Publicar uma versão
+
+Mude `VERSAO`, faça o commit e mande uma tag `v` com o mesmo número. O [GitHub Actions](.github/workflows/release.yml)
+compila nas três plataformas, testa cada pacote e deixa a release como rascunho, para você revisar e publicar.
 
 ## Medição
 
@@ -165,7 +196,12 @@ rotas com banco. Nelas, a vantagem inicial do Blood vinha do sqlx. Sem banco, o 
 - Ainda não responde às teclas de mídia do teclado, nem reordena fila e listas arrastando.
 - A letra vem só dos seus arquivos; o app não busca na internet.
 - O Blood é pre-alpha, e a criptografia dele não foi auditada.
-- Testado em um computador só, com CachyOS, KDE e placa NVIDIA.
+- O uso de verdade foi em um computador só: Linux x86_64 com CachyOS, KDE e placa NVIDIA.
+- Linux arm64 (Ubuntu 24.04) e Mac (macOS 15) foram testados só nas máquinas do GitHub Actions, sem saída de som e sem ninguém usando. O teste importa músicas,
+  abre a janela, toca, conta a ouvida, atende um celular simulado e confere que nada fica ligado. No Linux arm64, a tela foi desenhada pelo processador, sem placa de vídeo.
+- No Mac, ninguém testou ainda a escolha de pastas, os pedidos de permissão, o bloqueio da primeira abertura e o som. Não há versão para Mac com Intel.
+- No Mac, os menus do sistema, como "Quit" e "Edit", aparecem em inglês. Feche a Sonoteca antes de desligar ou sair da conta:
+  com ela aberta, o macOS pode dizer que ela interrompeu o desligamento.
 
 ## Licença
 

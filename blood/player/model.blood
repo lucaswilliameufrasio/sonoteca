@@ -134,6 +134,8 @@ pub struct State {
     playing: bool = false
     /// O `mpv` está com a faixa atual aberta.
     loaded: bool = false
+    /// Alguma faixa terminou desde a última troca pedida.
+    ended: bool = false
     pos_ms: i64 = 0
     /// Onde retomar assim que o arquivo abrir.
     resume_ms: i64 = 0
@@ -400,6 +402,8 @@ pub const SIDEBAR: f32 = 236.0
 pub const PANEL: f32 = 300.0
 pub const GAP: f32 = 8.0
 pub const BAR: f32 = 92.0
+/// Espaço acima de tudo. No macOS, os botões da janela ficam por cima do desenho e precisam desse lugar.
+pub fn roof() -> f32 { if std.os.target() is .MacOs { 28.0 } else { GAP } }
 pub const TOP: f32 = 64.0
 pub const PAD: f32 = 24.0
 pub const CARD_GAP: f32 = 16.0
@@ -408,7 +412,7 @@ pub const CARD_GAP: f32 = 16.0
 pub fn State.has_panel(s: State) -> bool { s.w >= 1160.0 }
 pub fn State.main_w(s: State) -> f32 { s.w - 2.0 * GAP - SIDEBAR - GAP - (if s.has_panel() { PANEL + GAP } else { 0.0 }) }
 /// Altura da área que rola.
-pub fn State.view_h(s: State) -> f32 { s.h - GAP - BAR - TOP }
+pub fn State.view_h(s: State) -> f32 { s.h - roof() - BAR - TOP }
 
 pub fn State.columns(s: State) -> u64 {
     let fit = ((s.main_w() - 2.0 * PAD + CARD_GAP) / (124.0 + CARD_GAP)).to_u64()

@@ -61,8 +61,27 @@ test "fim da faixa avança, e aviso atrasado do mpv não pula faixa" {
     assert s.at == 1
     assert s.pos_ms == 0
     s.at = 3
+    s.heard("{\"event\":\"end-file\",\"reason\":\"eof\"}")
     s.heard("{\"event\":\"property-change\",\"name\":\"idle-active\",\"data\":true}")
     assert !s.playing
+}
+
+test "aviso de parado que o mpv manda ao abrir não para a música" {
+    let s = sample()
+    s.update(.PlayAlbum(10))
+    s.heard("{\"request_id\":5,\"error\":\"success\"}")
+    s.heard("{\"event\":\"property-change\",\"name\":\"idle-active\",\"data\":true}")
+    assert s.playing
+}
+
+test "última faixa que não abre para, mesmo sem aviso de parado" {
+    let s = sample()
+    s.update(.PlayAlbum(10))
+    s.at = 3
+    s.heard("{\"request_id\":5,\"error\":\"success\"}")
+    s.heard("{\"event\":\"end-file\",\"reason\":\"error\"}")
+    assert !s.playing
+    assert s.toast != ""
 }
 
 test "conta como ouvida uma vez, na metade" {
