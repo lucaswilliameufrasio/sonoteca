@@ -6,6 +6,7 @@ cd "$(dirname "$0")"; mkdir -p out/lib
 docker image inspect sonoteca-blood:0.0.21 >/dev/null 2>&1 || docker build -t sonoteca-blood:0.0.21 .
 ./b blood pkg fetch
 ./b blood build api.main --release -o out/api
+./b blood build celular.main --release -o out/celular
 ./b blood build importer.main --release -o out/importer
 ./b blood build player.main --release -o out/player
 ./b cp /usr/local/lib/libwgpu_native.so /work/out/lib/

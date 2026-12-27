@@ -1,0 +1,60 @@
+namespace celular
+
+test "só as rotas do contrato passam" {
+    assert route_of(.Get, "/library") == Route.Library
+    assert route_of(.Head, "/tracks/7/audio") == Route.Audio(7)
+    assert route_of(.Get, "/tracks/7/lyrics") == Route.Lyrics(7)
+    assert route_of(.Get, "/albums/3/cover") == Route.Pass("/albums/3/cover")
+    assert route_of(.Post, "/tracks/7/plays") == Route.Pass("/tracks/7/plays")
+    assert route_of(.Delete, "/tracks/7/like") == Route.Pass("/tracks/7/like")
+    assert route_of(.Put, "/playlists/2") == Route.Pass("/playlists/2")
+    for path in ["/", "", "/tracks", "/tracks/7", "/tracks/7/path", "/tracks/7/cover", "/history", "/search", "/library/", "//library", "/tracks/0/audio", "/tracks/-1/audio", "/tracks/7a/audio", "/tracks/../audio", "/tracks/%37/audio", "/tracks/99999999999999999999/audio", "/tracks/7/audio/x"] {
+        assert route_of(.Get, path) == Route.None
+    }
+    assert route_of(.Delete, "/tracks/7") == Route.None
+    assert route_of(.Post, "/tracks") == Route.None
+    assert route_of(.Put, "/tracks/7/cover") == Route.None
+}
+
+test "pedaço pedido do arquivo" {
+    assert piece_of("", "", 100, "\"a\"", "d") == Piece.Whole
+    assert piece_of("bytes=0-0", "", 100, "\"a\"", "d") == Piece.Part { from: 0, to: 1 }
+    assert piece_of("bytes=90-", "", 100, "\"a\"", "d") == Piece.Part { from: 90, to: 100 }
+    assert piece_of("bytes=-5", "\"a\"", 100, "\"a\"", "d") == Piece.Part { from: 95, to: 100 }
+    assert piece_of("bytes=-5", "d", 100, "\"a\"", "d") == Piece.Part { from: 95, to: 100 }
+    assert piece_of("bytes=-5", "\"velho\"", 100, "\"a\"", "d") == Piece.Whole
+    assert piece_of("bytes=100-", "", 100, "\"a\"", "d") == Piece.Outside
+    assert piece_of("bytes=0-1,5-6", "", 100, "\"a\"", "d") == Piece.Whole
+}
+
+test "token e lista de celulares" {
+    assert is_token(token_of([255u8 for _ in 0..32]))
+    let token = "0123456789012345678901234567890123456789-_A"
+    let all: Vec<Phone> = [Phone { hash: hash_of("outro"), since: "2026-12-26T10:00:00Z", name: "Tablet" }, Phone { hash: hash_of(token), since: "2026-12-26T10:00:00Z", name: "Celular" }]
+    let back = parse_phones(write_phones(all))
+    assert back.len() == 2
+    assert back[1].name == "Celular"
+    assert allowed(back, token)
+    assert !allowed(back, "")
+    assert !allowed(back, "outro")
+    assert !allowed(back, "1123456789012345678901234567890123456789-_A")
+    assert !allowed([], token)
+    assert !write_phones(all).contains(token)
+    assert free_name(back, "") == "Celular 2"
+    assert free_name(back, "iPhone") == "iPhone"
+    assert clean_name(" Lu\t\n do João ") == "Lu do João"
+    assert parse_phones("lixo\n\t\t\n").len() == 0
+}
+
+test "link do QR" {
+    assert link("http://192.168.0.10:8182", "T", "PC da sala") == "sonoteca://parear?url=http%3A%2F%2F192.168.0.10%3A8182&token=T&nome=PC%20da%20sala"
+}
+
+test "correção do QR" {
+    // Exemplo de "HELLO WORLD" 1-M, da norma e dos tutoriais.
+    assert check_bytes(b"\x20\x5b\x0b\x78\xd1\x72\xdc\x4d\x43\x40\xec\x11\xec\x11\xec\x11", 10) == [196u8, 35, 39, 119, 235, 215, 231, 226, 93, 23]
+    assert qr("a") is .Some(_)
+    let long = ""
+    for _ in 0..231 { long.push("a") }
+    assert qr(long) is .None
+}

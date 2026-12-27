@@ -1,0 +1,12 @@
+/// O único programa da Sonoteca que atende fora do computador: confere o token de cada celular e
+/// deixa passar só as rotas de `docs/celular.md`.
+Package {
+    name: "celular"
+    entry: "celular.main"
+    deps: [
+        Dep { name: "lyrics", source: .Path { path: "../lyrics" } }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    // Só para saber de que endereço veio a conexão.
+    ffi: .Some { value: Ffi { symbols: [] } }
+}

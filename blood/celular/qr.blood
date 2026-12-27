@@ -1,0 +1,180 @@
+/// QR para mostrar no terminal: modo byte, correção L, versões 1 a 9 (até 230 bytes).
+namespace celular
+
+pub struct Qr { size: u64, dark: Vec<bool>, fixed: Vec<bool> }
+
+/// Da versão 1 à 9: bytes de dados, bytes de correção por bloco e quantidade de blocos.
+priv const DATA: [u64; 9] = [19, 34, 55, 80, 108, 136, 156, 194, 232]
+priv const CHECK: [u64; 9] = [7, 10, 15, 20, 26, 18, 20, 24, 30]
+priv const BLOCKS: [u64; 9] = [1, 1, 1, 1, 1, 2, 2, 2, 2]
+
+/// `None` se o texto não cabe.
+pub fn qr(text: str) -> Option<Qr> {
+    let v: u64 = 0
+    while v < 9 && text.len() + 2 > DATA[v] { v += 1 }
+    if v == 9 { return .None }
+    let q = blank(v + 1)
+    place(mut q, codewords(text, DATA[v], CHECK[v], BLOCKS[v]))
+    .Some(q)
+}
+
+priv fn mul(a: u8, b: u8) -> u8 {
+    let x = a.to_u32()
+    let y = b.to_u32()
+    let r: u32 = 0
+    while y > 0 {
+        if y & 1 == 1 { r = r ^ x }
+        x = x << 1
+        if x > 255 { x = x ^ 0x11d }
+        y = y >> 1
+    }
+    r.to_u8()
+}
+
+/// Bytes de correção Reed-Solomon.
+pub fn check_bytes(data: [u8], n: u64) -> Vec<u8> {
+    // Polinômio gerador, do maior grau para o menor, sem o 1 inicial.
+    let gen: Vec<u8> = [0u8 for _ in 0..n]
+    gen[n - 1] = 1
+    let root: u8 = 1
+    for _ in 0..n {
+        for j in 0..n {
+            gen[j] = mul(gen[j], root)
+            if j + 1 < n { gen[j] = gen[j] ^ gen[j + 1] }
+        }
+        root = mul(root, 2)
+    }
+    let rest: Vec<u8> = [0u8 for _ in 0..n]
+    for i in 0..data.len {
+        let lead = data[i] ^ rest[0]
+        for j in 0..n {
+            let next: u8 = if j + 1 < n { rest[j + 1] } else { 0 }
+            rest[j] = next ^ mul(gen[j], lead)
+        }
+    }
+    rest
+}
+
+priv fn codewords(text: str, room: u64, check: u64, blocks: u64) -> Vec<u8> {
+    // Modo byte (0100), tamanho em 8 bits, o texto e o fim (0000): tudo desalinhado em meio byte.
+    let data: Vec<u8> = []
+    let n = text.len()
+    data.push((0x40 | (n >> 4)).to_u8())
+    let half = n & 15
+    for i in 0..n {
+        let c = text.byte(i).to_u64()
+        data.push(((half << 4) | (c >> 4)).to_u8())
+        half = c & 15
+    }
+    data.push((half << 4).to_u8())
+    let pad: u8 = 0xec
+    while data.len() < room { data.push(pad); pad = pad ^ 0xfd }
+    let each = room / blocks
+    let out: Vec<u8> = []
+    for i in 0..each { for b in 0..blocks { out.push(data[b * each + i]) } }
+    let checks: Vec<Vec<u8>> = []
+    for b in 0..blocks { checks.push(check_bytes(data.slice(b * each, (b + 1) * each), check)) }
+    for i in 0..check { for b in 0..blocks { out.push(checks[b][i]) } }
+    out
+}
+
+priv fn put(mut q: Qr, x: u64, y: u64, dark: bool) {
+    let at = y * q.size + x
+    q.dark[at] = dark
+    q.fixed[at] = true
+}
+
+/// Tudo que não é dado: cantos, alinhamento, réguas, formato e versão.
+priv fn blank(version: u64) -> Qr {
+    let size = version * 4 + 17
+    let q = Qr { size, dark: [false for _ in 0..size * size], fixed: [false for _ in 0..size * size] }
+    for i in 0..size { put(mut q, i, 6, i % 2 == 0); put(mut q, 6, i, i % 2 == 0) }
+    // Cantos com a borda clara, então 9 por 9 menos o que cai fora.
+    for corner in [(3u64, 3u64), (size - 4, 3), (3, size - 4)] {
+        for y in 0..size {
+            for x in 0..size {
+                let far = std.num.max<u64>(gap(x, corner.0), gap(y, corner.1))
+                if far <= 4 { put(mut q, x, y, far != 2 && far != 4) }
+            }
+        }
+    }
+    if version > 1 {
+        let last = size - 7
+        let marks: Vec<u64> = if version < 7 { [6, last] } else { [6, (last + 6) / 2, last] }
+        for a in marks {
+            for b in marks {
+                if (a == 6 && b == 6) || (a == 6 && b == last) || (a == last && b == 6) { continue }
+                for y in b - 2..b + 3 { for x in a - 2..a + 3 { put(mut q, x, y, std.num.max<u64>(gap(x, a), gap(y, b)) != 1) } }
+            }
+        }
+    }
+    // Formato para correção L e máscara 0.
+    let format: u64 = 0x77c4
+    for i in 0..15u64 {
+        let on = (format >> i) & 1 == 1
+        let near = if i < 6 { i } else if i < 8 { i + 1 } else { 0 }
+        if i < 8 { put(mut q, 8, near, on) } else if i == 8 { put(mut q, 7, 8, on) } else { put(mut q, 14 - i, 8, on) }
+        if i < 8 { put(mut q, size - 1 - i, 8, on) } else { put(mut q, 8, size - 15 + i, on) }
+    }
+    put(mut q, 8, size - 8, true)
+    if version >= 7 {
+        let rest = version
+        for _ in 0..12u64 { rest = (rest << 1) ^ ((rest >> 11) * 0x1f25) }
+        let bits = (version << 12) | rest
+        for i in 0..18u64 {
+            let on = (bits >> i) & 1 == 1
+            put(mut q, size - 11 + i % 3, i / 3, on)
+            put(mut q, i / 3, size - 11 + i % 3, on)
+        }
+    }
+    q
+}
+
+priv fn gap(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+
+/// Os dados sobem e descem em colunas duplas, da direita para a esquerda, com a máscara 0.
+priv fn place(mut q: Qr, words: Vec<u8>) {
+    let bit: u64 = 0
+    let right = q.size - 1
+    let up = true
+    loop {
+        for i in 0..q.size {
+            let y = if up { q.size - 1 - i } else { i }
+            for x in [right, right - 1] {
+                let at = y * q.size + x
+                if q.fixed[at] { continue }
+                let on = bit < words.len() * 8 && (words[bit / 8].to_u64() >> (7 - bit % 8)) & 1 == 1
+                q.dark[at] = on != ((x + y) % 2 == 0)
+                bit += 1
+            }
+        }
+        up = !up
+        if right < 3 { break }
+        right -= 2
+        if right == 6 { right = 5 }
+    }
+}
+
+/// Duas linhas do QR em cada linha do terminal, com cores fixas para funcionar em tema claro ou escuro.
+pub fn Qr.draw(q: Qr) -> str {
+    let out = ""
+    let y: u64 = 0
+    let full = q.size + 8
+    while y < full {
+        out.push("\x1b[38;5;16;48;5;231m")
+        for x in 0..full {
+            let top = q.at(x, y)
+            let low = q.at(x, y + 1)
+            out.push(if top && low { "█" } else if top { "▀" } else if low { "▄" } else { " " })
+        }
+        out.push("\x1b[0m\n")
+        y += 2
+    }
+    out
+}
+
+/// Com 4 módulos claros em volta.
+priv fn Qr.at(q: Qr, x: u64, y: u64) -> bool {
+    if x < 4 || y < 4 || x >= q.size + 4 || y >= q.size + 4 { return false }
+    q.dark[(y - 4) * q.size + x - 4]
+}

@@ -4,12 +4,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 version=$(cat VERSAO); name=sonoteca-$version-linux-x86_64
-for f in out/api out/importer out/player out/lib/libwgpu_native.so out/pg/lib; do [ -e "$f" ] || { echo "falta $f: rode ./build.sh"; exit 1; }; done
+for f in out/api out/celular out/importer out/player out/lib/libwgpu_native.so out/pg/lib; do [ -e "$f" ] || { echo "falta $f: rode ./build.sh"; exit 1; }; done
 rm -rf dist; mkdir -p "dist/$name"; app=dist/$name
 mkdir -p "$app"/{out,pacote,migrations,licencas}
 cp sonoteca VERSAO LICENSE "$app/"; cp -r assets "$app/"; rm -f "$app"/assets/fontes/*.py
 cp pacote/sonoteca.desktop "$app/pacote/"; cp migrations/*.up.sql "$app/migrations/"
-cp -r out/api out/importer out/player out/lib out/pg "$app/out/"; mv "$app/out/pg/licencas" "$app/licencas/postgresql"
+cp -r out/api out/celular out/importer out/player out/lib out/pg "$app/out/"; mv "$app/out/pg/licencas" "$app/licencas/postgresql"
 cp pacote/licencas/* "$app/licencas/"
 chmod -R u=rwX,go=rX "$app"
 
@@ -28,7 +28,7 @@ Version: $version
 Architecture: amd64
 Maintainer: Lucas Eufrasio <https://github.com/lucaswilliameufrasio/sonoteca>
 Installed-Size: $(du -sk "$app" | cut -f1)
-Depends: libc6 (>= 2.38), mpv, ffmpeg, curl, util-linux, tzdata, libvulkan1, libwayland-client0, libxkbcommon0, libxcb1, libxcb-randr0, libharfbuzz0b, libfontconfig1, libfreetype6
+Depends: libc6 (>= 2.38), mpv, ffmpeg, curl, util-linux, iproute2, tzdata, libvulkan1, libwayland-client0, libxkbcommon0, libxcb1, libxcb-randr0, libharfbuzz0b, libfontconfig1, libfreetype6
 Recommends: mesa-vulkan-drivers, kdialog | zenity, libnotify-bin
 Section: sound
 Priority: optional

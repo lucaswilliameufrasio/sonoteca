@@ -1,0 +1,87 @@
+/// Celulares pareados, um por linha: `resumo-do-token<TAB>data<TAB>nome`. O token em si não é guardado.
+///
+/// O arquivo é relido a cada pedido, então parear e remover valem na hora.
+namespace celular
+
+pub struct Phone { hash: str, since: str, name: str }
+
+pub const MAX_NAME: u64 = 40
+
+pub fn parse_phones(text: str) -> Vec<Phone> {
+    let out: Vec<Phone> = []
+    for line in std.text.lines(text) {
+        let part = std.text.split(line, "\t")
+        if part.len() != 3 || part[0].len() != 64 { continue }
+        out.push(Phone { hash: part[0].clone(), since: part[1].clone(), name: part[2].clone() })
+    }
+    out
+}
+
+pub fn write_phones(all: Vec<Phone>) -> str {
+    let out = ""
+    for p in all { out.push("${p.hash}\t${p.since}\t${p.name}\n") }
+    out
+}
+
+pub fn read_phones(file: str) -> Vec<Phone> needs { std.sys.Fs } {
+    parse_phones(std.sys.Fs.read_text(file) ?? "")
+}
+
+/// Troca o arquivo inteiro de uma vez, legível só pelo dono.
+pub fn save_phones(file: str, all: Vec<Phone>) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let f = std.sys.AtomicFile.create(file, 0o600)?
+    let text = write_phones(all)
+    try { f.write_all(text)? } catch { e => { f.abort(); fail e } }
+    f.commit()?
+}
+
+pub fn hash_of(token: str) -> str { std.enc.hex_32(std.crypto.sha256(token)) }
+
+/// Base64url sem o `=` do fim.
+pub fn token_of(random: Vec<u8>) -> str { std.text.replace(std.enc.base64_str(random, .Url), "=", "") }
+
+/// 43 caracteres de `A-Z a-z 0-9 - _`: 32 bytes em base64url.
+pub fn is_token(token: str) -> bool {
+    if token.len() != 43 { return false }
+    for i in 0..token.len() {
+        let c = token.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') { return false }
+    }
+    true
+}
+
+/// Compara com todos, sem parar no primeiro igual, para o tempo não dizer nada.
+pub fn allowed(all: Vec<Phone>, token: str) -> bool {
+    if !is_token(token) { return false }
+    let hash = hash_of(token)
+    let found = false
+    for p in all { if std.crypto.ct_eq(p.hash, hash) { found = true } }
+    found
+}
+
+/// Nome sem tabulação nem quebra de linha, que separam os campos do arquivo.
+pub fn clean_name(raw: str) -> str {
+    let out = ""
+    let n: u64 = 0
+    for c in std.text.chars(std.text.trim(raw)) {
+        if n == MAX_NAME { break }
+        if c < 0x20 || (c >= 0x7f && c < 0xa0) { continue }
+        std.text.push_char(mut out, std.text.Char(c))
+        n += 1
+    }
+    out
+}
+
+/// `Celular`, `Celular 2`... O nome identifica o celular na hora de remover, então não repete.
+pub fn free_name(all: Vec<Phone>, wanted: str) -> str {
+    let base = if wanted == "" { "Celular" } else { wanted.clone() }
+    let name = base.clone()
+    let n: u64 = 2
+    while has_name(all, name) { name = "$base $n"; n += 1 }
+    name
+}
+
+pub fn has_name(all: Vec<Phone>, name: str) -> bool {
+    for p in all { if p.name == name { return true } }
+    false
+}

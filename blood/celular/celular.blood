@@ -1,0 +1,88 @@
+/// Comandos usados pelo script `sonoteca`:
+///   celular novo NOME-DO-CELULAR NOME-DO-PC ENDEREÇO   pareia e mostra o QR
+///   celular lista                                      mostra os pareados
+///   celular remover NOME                               tira o acesso
+///   celular servir                                     atende os celulares
+namespace celular
+
+/// `sonoteca://parear?...`, com os valores codificados.
+pub fn link(url: str, token: str, pc: str) -> str {
+    let out = "sonoteca://parear?url="
+    std.url.encode_component(mut out, url)
+    out.push("&token=$token&nome=")
+    std.url.encode_component(mut out, pc)
+    out
+}
+
+priv fn pair(file: str, wanted: str, pc: str, url: str) -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.os.Errno } {
+    let all = read_phones(file)
+    let name = free_name(all, clean_name(wanted))
+    let token = token_of(std.sys.Random.bytes(32)?)
+    all.push(Phone { hash: hash_of(token), since: std.time.format_rfc3339(std.sys.Clock.wall()), name: name.clone() })
+    save_phones(file, all)?
+    let picture = match qr(link(url, token, clean_name(pc))) { .Some(q) => q.draw(), .None => "O endereço é longo demais para um QR. Digite os dados abaixo no app.\n" }
+    std.sys.Stdio.write_out("\n$picture\nAponte o app da Sonoteca no celular para o QR, ou digite:\n\n  Endereço  $url\n  Token     $token\n\nQuem tiver este token acessa a sua biblioteca. Ele não aparece de novo.\nPareado como \"$name\". Para tirar o acesso: sonoteca celulares remover \"$name\"\n")?
+    0
+}
+
+priv fn list(file: str) -> u8 needs { std.sys.Host } fails { std.sys.IoError } {
+    let all = read_phones(file)
+    if all.len() == 0 {
+        std.sys.Stdio.write_out("Nenhum celular pareado. Para parear: sonoteca celular\n")?
+        return 0
+    }
+    for p in all {
+        let since = std.time.parse_rfc3339(p.since) ?? std.sys.Clock.wall()
+        std.sys.Stdio.write_out("${p.name}, desde ${std.time.format_civil(std.time.local(since)?, "%d/%m/%Y")}\n")?
+    }
+    0
+}
+
+priv fn remove(file: str, name: str) -> u8 needs { std.sys.Host } fails { std.sys.IoError } {
+    let all = read_phones(file)
+    if !has_name(all, name) {
+        std.sys.Stdio.eprintln("Não há celular pareado com o nome \"$name\". Veja com: sonoteca celulares")
+        return 1
+    }
+    let left: Vec<Phone> = []
+    for p in all { if p.name != name { left.push(p.clone()) } }
+    save_phones(file, left)?
+    std.sys.Stdio.write_out("Pronto: \"$name\" não acessa mais a sua biblioteca.\n")?
+    0
+}
+
+priv fn serve(file: str) -> u8 needs { std.sys.Host, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
+    // Antes de criar threads, para que nenhuma receba o sinal com a ação padrão.
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer signals.close() ?? ()
+    let setup = Setup { url: std.sys.Env.var("SONOTECA_URL") ?? "http://127.0.0.1:8180", phones: file.clone(), port: (std.text.parse_u64(std.sys.Env.var("PORT") ?? "8182") ?? 8_182).to_u16() }
+    let visits = std.sync.Channel.new<Visit>(0)
+    let open = std.sync.Mutex.new<Vec<u32>>([])
+    scope {
+        let all: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..WORKERS { all.push_linear(fork { worker(visits, open, setup) }) }
+        listen(signals, visits, open, setup)
+        // Um envio cortado continua de onde parou: o celular pede o resto com `Range`.
+        std.sys.Process.exit(0)
+        for t in move all { std.tasks.Task.join_ok<()>(move t) }
+    }
+    std.sync.Channel.close_drain(move visits) { move v => hang_up(move v) }
+    let _ = std.sync.Mutex.into_inner(move open)
+    0
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.os.Errno } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let file = std.sys.Env.var("SONOTECA_CELULARES") ?? ""
+        let what = std.sys.Env.arg(0) ?? ""
+        let a = std.sys.Env.arg(1) ?? ""
+        if file != "" {
+            if what == "novo" && std.sys.Env.arg(3) is .Some(url) { return pair(file, a, std.sys.Env.arg(2) ?? "", url)? }
+            if what == "lista" { return list(file)? }
+            if what == "remover" && a != "" { return remove(file, a)? }
+            if what == "servir" { return serve(file)? }
+        }
+        std.sys.Stdio.eprintln("uso: SONOTECA_CELULARES=ARQUIVO celular novo NOME PC URL | lista | remover NOME | servir")
+        2
+    }
+}

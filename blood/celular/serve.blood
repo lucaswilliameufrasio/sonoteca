@@ -1,0 +1,367 @@
+/// Atende os celulares: uma conexão por trabalhador, com limite de quantidade, de tamanho e de tempo.
+namespace celular
+
+/// Conexões abertas ao mesmo tempo, no total e por endereço, para um só aparelho não ocupar tudo.
+pub const WORKERS: u64 = 96
+priv const PER_ADDRESS: u64 = 24
+priv const MAX_BODY: u64 = 1_048_576
+
+priv const SECOND: u64 = 1_000_000_000
+/// Prazo para o cabeçalho e para o corpo chegarem inteiros.
+priv const HEAD_NS: u64 = 10 * SECOND
+priv const BODY_NS: u64 = 30 * SECOND
+/// Conexão parada entre dois pedidos.
+priv const IDLE_NS: u64 = 60 * SECOND
+/// Quem parou de ler: um player pausado enche o próprio buffer e fica quieto.
+priv const STALL_NS: u64 = 300 * SECOND
+
+pub linear struct Visit { fd: std.os.Fd, ip: u32 }
+
+pub fn hang_up(move v: Visit) needs { std.sys.Net } {
+    let Visit { fd, .. } = move v
+    std.sys.Net.close_quiet(move fd)
+}
+
+pub struct Setup { url: str, phones: str, port: u16 }
+
+@derive(Eq, Show)
+pub enum Route { Library, Audio(i64), Lyrics(i64), Pass(str), None }
+
+/// Só o que está em `docs/celular.md`. `Pass` vai para o servidor local com o caminho remontado aqui.
+pub fn route_of(method: http.Method, path: str) -> Route {
+    let part = std.text.split(path, "/")
+    if part.len() < 2 || part[0] != "" { return .None }
+    let get = method == .Get
+    if part.len() == 2 {
+        if part[1] == "library" && get { return .Library }
+        return if part[1] == "playlists" && method == .Post { .Pass("/playlists") } else { .None }
+    }
+    let id = id_of(part[2])
+    if id == 0 { return .None }
+    if part.len() == 3 {
+        return if part[1] == "playlists" && (method == .Put || method == .Delete) { .Pass("/playlists/$id") } else { .None }
+    }
+    if part.len() != 4 { return .None }
+    let what = "${part[1]}/${part[3]}"
+    if what == "tracks/audio" && (get || method == .Head) { return .Audio(id) }
+    if what == "tracks/lyrics" && get { return .Lyrics(id) }
+    if what == "albums/cover" && get { return .Pass("/albums/$id/cover") }
+    if what == "tracks/plays" && method == .Post { return .Pass("/tracks/$id/plays") }
+    if what == "tracks/like" && (method == .Put || method == .Delete) { return .Pass("/tracks/$id/like") }
+    .None
+}
+
+/// Inteiro positivo, ou 0 se não for.
+priv fn id_of(text: str) -> i64 {
+    for i in 0..text.len() { if text.byte(i) < '0' || text.byte(i) > '9' { return 0 } }
+    std.text.parse_i64(text) ?? 0
+}
+
+/// O pedaço do arquivo a enviar.
+@derive(Copy, Eq, Show)
+pub enum Piece { Whole, Part { from: u64, to: u64 }, Outside }
+
+/// `If-Range` diferente do arquivo atual pede tudo de novo: o que o celular já tem é de outra versão.
+pub fn piece_of(range: str, if_range: str, size: u64, tag: str, modified: str) -> Piece {
+    if range == "" || (if_range != "" && if_range != tag && if_range != modified) { return .Whole }
+    match http.parse_byte_range(range, size) {
+        .Satisfied(r) => .Part { from: r.start, to: r.end },
+        .Unsatisfiable => .Outside,
+        .None | .Ignore => .Whole,
+    }
+}
+
+struct Link { fd: std.os.Fd, poll: std.sys.Poller, rx: std.bytes.Bytes }
+
+struct Ask { method: http.Method, path: str, token: str, range: str, if_range: str, body: str, keep: bool }
+
+priv fn after(ns: u64) -> u64 needs { std.sys.Clock } { std.sys.Clock.now() + ns }
+
+priv fn Link.wait(mut l: Link, flag: std.sys.InterestFlag, until: u64) -> bool needs { std.sys.Poll, std.sys.Clock } {
+    let events: Vec<std.sys.PollEvent> = []
+    try {
+        std.sys.Poll.modify_fd(mut l.poll, l.fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(flag))?
+        http.poll.wait_until(mut l.poll, mut events, .Some(until))? is .Ready
+    } catch { _ => false }
+}
+
+/// Lê mais um pouco. `false` se o outro lado fechou, deu erro ou o prazo acabou.
+priv fn Link.fill(mut l: Link, until: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    loop {
+        match try std.sys.Net.recv_upto(l.fd, mut l.rx, 16_384) {
+            .Ok(n) => return n > 0,
+            .Err(e) => if !(e.kind is .WouldBlock) || !l.wait(.Readable, until) { return false },
+        }
+    }
+}
+
+priv fn Link.send(mut l: Link, bytes: std.bytes.Bytes) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let at: u64 = 0
+    while at < bytes.len() {
+        match try std.sys.Net.send_from(l.fd, bytes, at) {
+            .Ok(n) => at += n,
+            .Err(e) => if !(e.kind is .WouldBlock) || !l.wait(.Writable, after(STALL_NS)) { return false },
+        }
+    }
+    true
+}
+
+/// Do disco para a rede pelo kernel, sem passar pela memória do programa.
+priv fn Link.send_file(mut l: Link, file: std.os.Fd, from: u64, to: u64) -> bool needs { std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Clock } {
+    let at = from
+    while at < to {
+        match try std.sys.Net.sendfile(l.fd, file, at, std.num.min<u64>(to - at, 1_048_576)) {
+            // O arquivo encolheu no meio do envio: fechar avisa que veio incompleto.
+            .Ok(n) => { if n == 0 { return false }; at += n },
+            .Err(e) => if !(e.kind is .WouldBlock) || !l.wait(.Writable, after(STALL_NS)) { return false },
+        }
+    }
+    true
+}
+
+/// Cabeçalho da resposta, com `length` bytes de corpo a seguir.
+priv fn head(status: u16, extra: Vec<(str, str)>, length: u64, keep: bool) -> std.bytes.Bytes needs { std.sys.Clock } {
+    let tx = std.bytes.Bytes.with_capacity(512)
+    let date = http.date_header(std.sys.Clock.wall())
+    let w = http.begin_response(mut tx, status, date)
+    for h in extra { let _ = http.push_header(mut tx, w, h.0, h.1) }
+    if !keep { let _ = http.push_header(mut tx, w, "Connection", "close") }
+    if status != 204 { let _ = http.push_header(mut tx, w, "Content-Length", "$length") }
+    http.finish_headers(mut tx, move w)
+    tx
+}
+
+priv fn Link.reply(mut l: Link, status: u16, kind: str, body: [u8], keep: bool) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let tx = head(status, if kind == "" { [] } else { [("Content-Type", kind.clone())] }, body.len, keep)
+    tx.push_bytes(body)
+    l.send(tx) && keep
+}
+
+/// Recusa e encerra. Espera o outro lado ler, porque fechar com bytes por ler apagaria a resposta.
+priv fn Link.refuse(mut l: Link, status: u16) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let _ = l.reply(status, "", b"", false)
+    let _ = try std.sys.Net.shutdown_write(l.fd)
+    let until = after(SECOND)
+    let read: u64 = 0
+    while read < 262_144 {
+        l.rx.clear()
+        if !l.fill(until) { break }
+        read += l.rx.len()
+    }
+}
+
+priv fn field(rx: [u8], h: http.RequestHead, name: str) -> str {
+    let s = http.header(rx, h, name) catch { _ => return "" }
+    http.text(rx, s.off.to_u64(), s.off.to_u64() + s.len.to_u64()) ?? ""
+}
+
+/// O próximo pedido inteiro. `None` se a conexão acabou ou foi recusada aqui. O token é conferido
+/// antes de ler o corpo.
+priv fn Link.next(mut l: Link, first: bool, setup: Setup) -> Option<Ask> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
+    if l.rx.len() == 0 && !l.fill(after(if first { HEAD_NS } else { IDLE_NS })) { return .None }
+    let until = after(HEAD_NS)
+    let scan: u64 = 0
+    let (h, end) = loop {
+        match http.next_head(l.rx.view_of(), mut scan) {
+            .Whole { head, end } => break (head, end),
+            .Refused { status, .. } => { l.refuse(status); return .None },
+            .More => if !l.fill(until) { return .None },
+        }
+    }
+    let rx = l.rx.view_of()
+    let sent = field(rx, h, "authorization")
+    let ask = Ask { method: h.method, path: http.path(rx, h), token: "", range: field(rx, h, "range"), if_range: field(rx, h, "if-range"), body: "", keep: h.keep_alive }
+    if sent.len() > 7 && sent[0..7].eq_ignore_ascii_case("bearer ") { ask.token = std.text.trim(sent[7..sent.len()]) }
+    if ask.method == .Get && ask.path == "/healthz" {
+        let _ = l.reply(200, "text/plain", b"ok", false)
+        return .None
+    }
+    if !allowed(read_phones(setup.phones), ask.token) { l.refuse(401); return .None }
+    if h.chunked { l.refuse(411); return .None }
+    if h.content_length > MAX_BODY { l.refuse(413); return .None }
+    let whole = end + h.content_length
+    if h.expect_continue && l.rx.len() < whole {
+        let go = std.bytes.Bytes.new()
+        go.push_str("HTTP/1.1 100 Continue\r\n\r\n")
+        if !l.send(go) { return .None }
+    }
+    let limit = after(BODY_NS)
+    while l.rx.len() < whole { if !l.fill(limit) { return .None } }
+    ask.body = l.rx.to_str_range(end, whole) catch { _ => { l.refuse(400); return .None } }
+    l.rx.consume(whole)
+    .Some(ask)
+}
+
+@derive(std.Json)
+struct Located { path: str }
+@derive(std.Json)
+struct Lyrics { verses: Vec<lyrics.Verse> }
+
+/// Onde está o arquivo, segundo o banco. O celular só conhece o número da faixa.
+priv fn locate(url: str, id: i64) -> Option<str> needs { http.Client } fails { http.ClientError } {
+    let r = http.Client.execute(http.ClientRequest.get("$url/tracks/$id/path"))?
+    if r.status == 404 { return .None }
+    .Some(r.filter_status_ok()?.json<Located>()?.path)
+}
+
+/// `true` se a conexão pode receber outro pedido.
+priv fn Link.answer(mut l: Link, ask: Ask, setup: Setup) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, http.Client } fails { http.ClientError } {
+    let keep = ask.keep
+    match route_of(ask.method, ask.path) {
+        .None => l.reply(404, "", b"", keep),
+        .Audio(id) => {
+            let .Some(path) = locate(setup.url, id)? else { return l.reply(404, "", b"", keep) }
+            l.audio(ask, path)
+        },
+        .Lyrics(id) => {
+            let .Some(path) = locate(setup.url, id)? else { return l.reply(404, "", b"", keep) }
+            let text = std.json.encode(Lyrics { verses: lyrics.of(path) })
+            l.reply(200, "application/json", text, keep)
+        },
+        .Library => l.pass(ask, "${setup.url}/library")?,
+        .Pass(path) => l.pass(ask, "${setup.url}$path")?,
+    }
+}
+
+priv fn Link.pass(mut l: Link, ask: Ask, url: str) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, http.Client } fails { http.ClientError } {
+    let req = http.ClientRequest.new(ask.method, url).with_max_response_bytes(268_435_456)
+    if ask.body != "" { req = req.with_json_body(ask.body) }
+    let r = http.Client.execute(req)?
+    // Quem grava só precisa saber se deu certo.
+    if ask.method != .Get && r.status == 200 { return l.reply(204, "", b"", ask.keep) }
+    l.reply(r.status, r.header("content-type") ?? "", r.bytes(), ask.keep)
+}
+
+priv fn Link.audio(mut l: Link, ask: Ask, path: str) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
+    // Sem esperar: um caminho que virou fila (FIFO) travaria a abertura.
+    let file = std.sys.Fs.open(path, .ReadNonBlock) catch { _ => return l.reply(404, "", b"", ask.keep) }
+    defer std.sys.Fs.close_quiet(move file)
+    let st = std.sys.Fs.stat_fd(file) catch { _ => return l.reply(404, "", b"", ask.keep) }
+    if !(st.kind is .File) { return l.reply(404, "", b"", ask.keep) }
+    let tag = "\"${st.inode}-${st.len}-${st.modified.ns}\""
+    let modified = http.format_date(st.modified)
+    let extra: Vec<(str, str)> = [("Content-Type", kind_of(path)), ("Accept-Ranges", "bytes"), ("ETag", tag.clone()), ("Last-Modified", modified.clone())]
+    // `HEAD` descreve o arquivo inteiro.
+    let piece = if ask.method == .Head { Piece.Whole } else { piece_of(ask.range, ask.if_range, st.len, tag, modified) }
+    let (status, from, to): (u16, u64, u64) = match piece {
+        .Whole => (200, 0, st.len),
+        .Part { from, to } => (206, from, to),
+        .Outside => {
+            let tx = head(416, [("Content-Range", "bytes */${st.len}")], 0, ask.keep)
+            return l.send(tx) && ask.keep
+        },
+    }
+    if status == 206 { extra.push(("Content-Range", "bytes $from-${to - 1}/${st.len}")) }
+    let tx = head(status, extra, to - from, ask.keep)
+    if !l.send(tx) { return false }
+    if ask.method != .Head && !l.send_file(file, from, to) { return false }
+    ask.keep
+}
+
+pub fn kind_of(path: str) -> str {
+    let ext = std.text.lower(std.path.extension(path) ?? "")
+    if ext == "aiff" || ext == "aif" { return "audio/aiff" }
+    std.mime.from_path(path) ?? "application/octet-stream"
+}
+
+/// Conversa com um celular até a conexão acabar.
+priv fn talk(move fd: std.os.Fd, setup: Setup) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, http.Client } {
+    let poll = std.sys.Poll.open() catch { _ => { std.sys.Net.close_quiet(move fd); return } }
+    let l = Link { fd, poll, rx: std.bytes.Bytes.new() }
+    let first = true
+    if (try std.sys.Poll.register_fd(mut l.poll, l.fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))) is .Ok(_) {
+        while l.next(first, setup) is .Some(ask) {
+            first = false
+            let more = l.answer(ask, setup) catch { e => {
+                std.sys.Stdio.eprintln("${ask.path}: o servidor da biblioteca não respondeu: $e")
+                l.refuse(502)
+                false
+            } }
+            if !more { break }
+        }
+    }
+    let _ = try std.sys.Poll.close(mut l.poll)
+    let Link { fd: old, .. } = move l
+    std.sys.Net.close_quiet(move old)
+}
+
+
+pub fn worker(visits: std.sync.Channel<Visit>, open: std.sync.Mutex<Vec<u32>>, setup: Setup) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.sys.Fs, std.sys.Process } {
+    // O servidor da biblioteca roda no próprio computador, sem TLS.
+    provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        loop {
+            let visit = visits.recv() catch { _ => break }
+            let Visit { fd, ip } = move visit
+            talk(move fd, setup)
+            // Libera a vaga desse endereço.
+            open.with { mut all =>
+                for i in 0..all.len() { if all[i] == ip { let _ = try all.swap_remove(i); break } }
+            }
+        }
+    }
+}
+
+/// Aceita conexões enquanto houver celular pareado; sem nenhum, a porta fica fechada. Volta quando
+/// chega um sinal para parar.
+pub fn listen(signals: std.sys.SignalWatcher, visits: std.sync.Channel<Visit>, open: std.sync.Mutex<Vec<u32>>, setup: Setup) needs { std.sys.Host, std.os.Libc } {
+    let door: Option<std.os.Fd> = .None
+    let warned = false
+    while (try std.sys.Signals.try_recv(signals)) is .Ok(.None) {
+        let wanted = read_phones(setup.phones).len() > 0
+        if wanted && door is .None {
+            match try std.sys.Net.listen(std.sys.SocketAddr.unspecified(setup.port), std.sys.ListenOptions {}) {
+                .Ok(fd) => {
+                    let _ = try std.sys.Net.set_nonblocking(fd, true)
+                    shut(std.mem.replace(mut door, .Some(move fd)))
+                    warned = false
+                    std.sys.Stdio.eprintln("atendendo celulares na porta ${setup.port}")
+                },
+                .Err(e) => if !warned { warned = true; std.sys.Stdio.eprintln("a porta ${setup.port} não abriu: $e") },
+            }
+        }
+        if !wanted && !(door is .None) {
+            shut(std.mem.replace(mut door, .None))
+            std.sys.Stdio.eprintln("nenhum celular pareado: porta fechada")
+        }
+        welcome(signals, door, visits, open)
+    }
+    shut(move door)
+}
+
+priv fn shut(move door: Option<std.os.Fd>) needs { std.sys.Net } {
+    match move door { .Some(fd) => std.sys.Net.close_quiet(move fd), .None => {} }
+}
+
+/// Recebe quem chega durante um segundo, ou até vir um sinal.
+priv fn welcome(signals: std.sys.SignalWatcher, door: Option<std.os.Fd>, visits: std.sync.Channel<Visit>, open: std.sync.Mutex<Vec<u32>>) needs { std.sys.Host, std.os.Libc } {
+    let until = after(SECOND)
+    let poll = std.sys.Poll.open() catch { _ => { std.sys.Clock.sleep(std.time.seconds(1)); return } }
+    let events: Vec<std.sys.PollEvent> = []
+    let read = std.sys.Interest.of(.Readable)
+    if std.sys.Signals.poll_fd(signals) is .Some(fd) { let _ = try std.sys.Poll.register_fd(mut poll, fd, std.sys.Token { raw: 1 }, read) }
+    if door is .Some(fd) { let _ = try std.sys.Poll.register_fd(mut poll, fd.borrow(), std.sys.Token { raw: 2 }, read) }
+    while (try http.poll.wait_until(mut poll, mut events, .Some(until))) is .Ok(w) && w is .Ready {
+        let .Some(d) = door else { break }
+        let fd = std.sys.Net.accept_nonblocking(d) catch { e => {
+            // Ninguém na porta: quem acordou foi o sinal.
+            if e.kind is .WouldBlock { break }
+            // Sem descritor livre, tentar de novo na hora só gastaria processador.
+            std.sys.Clock.sleep(std.time.millis(50))
+            continue
+        } }
+        let ip = std.os.peer_addr(fd) ?? 0
+        let fits = open.with { mut all =>
+            let same: u64 = 0
+            for a in all { if a == ip { same += 1 } }
+            let ok = same < PER_ADDRESS && all.len() < WORKERS
+            if ok { all.push(ip) }
+            ok
+        }
+        if !fits { std.sys.Net.close_quiet(move fd); continue }
+        match visits.send(Visit { fd, ip }) {
+            .Ok(_) => {},
+            .Err(.Closed { item }) | .Err(.Full { item }) => hang_up(move item),
+        }
+    }
+    let _ = try std.sys.Poll.close(mut poll)
+}
