@@ -41,9 +41,10 @@ jobs:
           path: .cache
           key: blood-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Dockerfile', 'cc-ui', 'package.lock', 'blood/**') }}
           restore-keys: blood-${{ runner.os }}-${{ runner.arch }}-
+      - name: Deixa os arquivos do contêiner no nome de quem executa
+        run: echo "SONOTECA_DOCKER_USER=$(id -u):$(id -g)" >> "$GITHUB_ENV"
       - name: Compila
         run: |
-          SONOTECA_DOCKER_USER=$(id -u):$(id -g); export SONOTECA_DOCKER_USER
           ./build.sh
           ./b blood check
           ./b blood test
