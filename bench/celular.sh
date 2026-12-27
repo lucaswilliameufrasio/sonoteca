@@ -65,7 +65,8 @@ is "corpo grande demais" "$(head -c 1100000 /dev/zero | mycode -XPOST --data-bin
 echo "- áudio"
 id=$(my $u/library | jq '.tracks[]|select(.title=="Chuva longa").id'); a=$u/tracks/$id/audio
 want=$(sum < "$big")
-is "biblioteca igual à local" "$(my $u/library | sum)" "$(curl -s $local/library | sum)"
+is "biblioteca igual à local, com o artista do álbum na faixa sem artista" "$(my $u/library | jq -cS . | sum)" "$(curl -s $local/library | jq -cS '(.albums | map({ key: "\(.id)", value: .artist }) | from_entries) as $of | .tracks |= map(if .artist == "" then .artist = $of["\(.album_id)"] else . end)' | sum)"
+is "para o player, a faixa sem artista próprio continua vazia" "$(curl -s $local/library | jq '[.tracks[]|select(.artist=="")]|length > 0')$(my $u/library | jq '[.tracks[]|select(.artist=="")]|length')" true0
 is "arquivo inteiro" "$(my $a | sum)" "$want"
 is "HEAD" "$(my -I $a | tr -d '\r' | grep -iE '^(HTTP|content-(length|type)|accept-ranges)' | sort | paste -sd ' ')" "Accept-Ranges: bytes Content-Length: $size Content-Type: audio/flac HTTP/1.1 200 OK"
 range() { my -H "Range: bytes=$1" -D "$work/h" $a | sum; printf ' '; tr -d '\r' < "$work/h" | awk '/^HTTP/ { print $2 } /^Content-(Range|Length)/ { print $NF }' | paste -sd ' '; }

@@ -218,7 +218,7 @@ priv fn Link.answer(mut l: Link, ask: Ask, setup: Setup) -> bool needs { std.sys
             let text = std.json.encode(Lyrics { verses: lyrics.of(path) })
             l.reply(200, "application/json", text, keep)
         },
-        .Library => l.pass(ask, "${setup.url}/library")?,
+        .Library => l.pass(ask, "${setup.url}/library?artista=sempre")?,
         .Pass(path) => l.pass(ask, "${setup.url}$path")?,
     }
 }
