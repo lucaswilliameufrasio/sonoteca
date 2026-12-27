@@ -114,7 +114,7 @@ priv fn channel(c: f32) -> u32 { if c <= 0.0 { 0 } else { std.num.min<u32>(c.to_
 
 /// Pico de cada um dos `WAVE_BARS` trechos da música, de 0 a 255 e relativo ao maior.
 priv fn wave(path: str) -> Vec<u8> needs { std.sys.Process } {
-    let cmd = std.sys.argv_command(["ffmpeg", "-nostdin", "-v", "error", "-i", "file:$path", "-map", "0:a:0", "-ac", "1", "-ar", "4000", "-f", "s16le", "pipe:1"])
+    let cmd = std.sys.argv_command(["setpriv", "--pdeathsig", "TERM", "ffmpeg", "-nostdin", "-v", "error", "-i", "file:$path", "-map", "0:a:0", "-ac", "1", "-ar", "4000", "-f", "s16le", "pipe:1"])
     cmd.stdout = std.sys.Stream.Capture
     cmd.timeout_ns = 60_000_000_000
     // Cabem 4 horas de áudio.
@@ -144,16 +144,24 @@ pub fn peaks(pcm: [u8]) -> Vec<u8> {
 
 priv const PATTERNS: str = "*.flac *.mp3 *.opus *.ogg *.m4a *.aac *.wav *.wv *.ape *.aiff"
 
-/// Seletor de arquivos do sistema: o do KDE ou o do GNOME, o que combinar com a área de trabalho.
+/// No macOS, a janela de escolha vem do AppleScript. Recebe o título e a pasta onde começar.
+priv const PICK_START: str = "on run a\nactivate\ntry\nset here to (POSIX file (item 2 of a)) as alias\non error\nset here to path to home folder\nend try\n"
+priv const PICK_FOLDER: str = "POSIX path of (choose folder with prompt (item 1 of a) default location here)\nend run"
+priv const PICK_FILES: str = "set out to \"\"\nrepeat with f in (choose file with prompt (item 1 of a) of type {\"flac\", \"mp3\", \"opus\", \"ogg\", \"m4a\", \"aac\", \"wav\", \"wv\", \"ape\", \"aiff\"} default location here with multiple selections allowed)\nset out to out & POSIX path of f & linefeed\nend repeat\nout\nend run"
+
+/// Seletor de arquivos do sistema: o do macOS, o do KDE ou o do GNOME, o que combinar com a área de trabalho.
 priv fn pick(files: bool, kde: bool, start: str) -> Done needs { std.sys.Process } {
     let title = if files { "Escolha as músicas" } else { "Escolha a pasta de músicas" }
+    let mac = std.os.target() is .MacOs
     for first in [true, false] {
-        let args: Vec<str> = if kde == first {
+        let args: Vec<str> = if mac {
+            ["osascript", "-e", "$PICK_START${if files { PICK_FILES } else { PICK_FOLDER }}", title.clone(), start.clone()]
+        } else if kde == first {
             if files { ["kdialog", "--title", title.clone(), "--multiple", "--separate-output", "--getopenfilename", start.clone(), "Músicas ($PATTERNS)"] } else { ["kdialog", "--title", title.clone(), "--getexistingdirectory", start.clone()] }
         } else {
             if files { ["zenity", "--title", title.clone(), "--file-selection", "--filename", "$start/", "--multiple", "--separator", "\n", "--file-filter", "Músicas | $PATTERNS"] } else { ["zenity", "--title", title.clone(), "--file-selection", "--filename", "$start/", "--directory"] }
         }
-        let cmd = std.sys.argv_command(["env"])
+        let cmd = std.sys.argv_command(["setpriv", "--pdeathsig", "TERM"])
         for a in args { cmd.args.push(a.clone()) }
         cmd.stdout = std.sys.Stream.Capture
         let out = std.sys.run_bytes(cmd, 4_194_304) catch { _ => continue }

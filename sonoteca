@@ -13,16 +13,26 @@ set -eu
 self=$(readlink -f "$0"); here=$(dirname "$self")
 port=${SONOTECA_PORT:-8180}; dbport=$((port + 1)); phoneport=$((port + 2))
 data=${SONOTECA_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/sonoteca}
-bin=$here/out/pg/usr/lib/postgresql/19/bin
+out=$here/out; bin=$here/out/pg/usr/lib/postgresql/19/bin; locale=C.UTF-8; mac=
+if [ "$(uname -s)" = Darwin ]; then
+  mac=1; locale=en_US.UTF-8
+  # No .app, os programas ficam em Contents/MacOS.
+  [ ! -d "$here/../MacOS" ] || out=$(cd "$here/../MacOS" && pwd)
+  # flock e setpriv vêm junto, porque o macOS não tem. Aberto pelo Finder, o PATH não inclui o Homebrew.
+  tmp=${TMPDIR:-/tmp}
+  export PATH="$out:/opt/homebrew/bin:/usr/local/bin:$PATH" XDG_RUNTIME_DIR="${tmp%/}"
+fi
 export SONOTECA_URL="http://127.0.0.1:$port" SONOTECA_ASSETS="$here/assets" SONOTECA_CELULARES="$data/celulares"
 
 die() {
   echo "sonoteca: $1" >&2
   # Aberta pelo menu, a mensagem precisa aparecer em algum lugar.
-  [ -t 2 ] || notify-send -i sonoteca Sonoteca "$1" 2>/dev/null || true
+  if [ $mac ]; then
+    [ -z "${SONOTECA_JANELA:-}" ] || osascript -e 'on run a' -e 'display alert "Sonoteca" message (item 1 of a)' -e 'end run' "$1" >/dev/null 2>&1 || true
+  else [ -t 2 ] || notify-send -i sonoteca Sonoteca "$1" 2>/dev/null || true; fi
   exit 1
 }
-pgrun() { tool=$1; shift; LC_ALL=C.UTF-8 "$bin/$tool" "$@" 9>&-; }
+pgrun() { tool=$1; shift; LC_ALL=$locale "$bin/$tool" "$@" 9>&-; }
 sql() { PGPASSWORD=$secret pgrun psql -qXtA -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$dbport" -U music -d "${db:-music}" "$@"; }
 alive() { curl -fs -o /dev/null -m 2 "$SONOTECA_URL/healthz"; }
 
@@ -30,6 +40,7 @@ stop() {
   trap - EXIT INT TERM HUP
   for p in ${phone:-} ${api:-}; do kill "$p" 2>/dev/null || true; wait "$p" 2>/dev/null || true; done
   pgrun pg_ctl -D "$data/banco" -m fast -w -t 30 stop >/dev/null 2>&1 || true
+  [ -z "${db_pid:-}" ] || wait "$db_pid" 2>/dev/null || true
 }
 # Usa o servidor que já estiver ligado, da janela ou do `sonoteca servidor`. Senão, liga um, que para
 # junto com quem ligou.
@@ -43,7 +54,7 @@ connect() {
   start
 }
 prepare() {
-  for f in api celular importer player; do [ -x "$here/out/$f" ] || die "Falta compilar: rode ./build.sh"; done
+  for f in api celular importer player; do [ -x "$out/$f" ] || die "Falta compilar: rode ./build.sh"; done
   command -v curl >/dev/null || die "Instale o curl."
   mkdir -p "$data"; chmod 700 "$data"
   exec 9>"$data/trava"
@@ -63,19 +74,23 @@ start() {
   fi
   secret=$(cat "$data/senha")
   trap stop EXIT; trap 'exit 130' INT TERM HUP
-  pgrun pg_ctl -D "$data/banco" -l "$data/banco.log" -w -t 60 \
-    -o "-c listen_addresses=127.0.0.1 -c port=$dbport -c unix_socket_directories='' -c max_connections=30 -c jit=off" start >/dev/null 2>&1 \
-    || die "O banco não ligou. Veja $data/banco.log"
+  # Direto, e não pelo pg_ctl, para o banco também desligar se este script for morto à força.
+  LC_ALL=$locale setpriv --pdeathsig INT "$bin/postgres" -D "$data/banco" -c listen_addresses=127.0.0.1 -c port="$dbport" \
+    -c unix_socket_directories= -c max_connections=30 -c jit=off >>"$data/banco.log" 2>&1 9>&- &
+  db_pid=$!; i=0
+  until pgrun pg_isready -q -h 127.0.0.1 -p "$dbport" -U music -d postgres; do
+    i=$((i + 1)); { [ $i -lt 600 ] && kill -0 "$db_pid" 2>/dev/null; } || die "O banco não ligou. Veja $data/banco.log"; sleep .1
+  done
   [ "$(db=postgres; sql -c "SELECT 1 FROM pg_database WHERE datname = 'music'")" = 1 ] || (db=postgres; sql -c "CREATE DATABASE music")
   migrate
-  PORT=$port DATABASE_URL="postgres://music:$secret@127.0.0.1:$dbport/music?sslmode=disable" setpriv --pdeathsig TERM "$here/out/api" 2>"$data/servidor.log" 9>&- &
+  PORT=$port DATABASE_URL="postgres://music:$secret@127.0.0.1:$dbport/music?sslmode=disable" setpriv --pdeathsig TERM "$out/api" 2>"$data/servidor.log" 9>&- &
   api=$!
   i=0
   until alive; do
     i=$((i + 1)); { [ $i -lt 100 ] && kill -0 "$api" 2>/dev/null; } || die "O servidor não ligou. Veja $data/servidor.log"; sleep .1
   done
   # Só abre a porta para a rede quando há celular pareado.
-  PORT=$phoneport setpriv --pdeathsig TERM "$here/out/celular" servir 2>"$data/celular.log" 9>&- &
+  PORT=$phoneport setpriv --pdeathsig TERM "$out/celular" servir 2>"$data/celular.log" 9>&- &
   phone=$!
 }
 # Cada migração entra junto com o próprio registro: ou as duas coisas, ou nenhuma.
@@ -88,21 +103,23 @@ migrate() {
     { cat "$m"; echo; echo "INSERT INTO schema_migrations (name) VALUES ('$name');"; } | sql -1 >/dev/null || die "A migração $name falhou; nada foi alterado por ela."
   done
 }
-need_ffmpeg() { command -v ffprobe >/dev/null || die "Instale o ffmpeg para ler as músicas."; }
+brew=${mac:+ No Terminal: brew install mpv ffmpeg}
+need_ffmpeg() { command -v ffprobe >/dev/null || die "Instale o ffmpeg para ler as músicas.$brew"; }
 
 open_player() {
-  command -v mpv >/dev/null || die "Instale o mpv para tocar música."
+  command -v mpv >/dev/null || die "Instale o mpv para tocar música.$brew"
   need_ffmpeg
   # O player guarda os caminhos, então eles precisam ser completos.
   n=$#
   while [ "$n" -gt 0 ]; do
-    path=$(realpath -e -- "$1" 2>/dev/null) || die "Não achei $1"
+    [ -e "$1" ] || die "Não achei $1"
+    path=$(realpath -- "$1")
     shift; set -- "$@" "$path"; n=$((n - 1))
   done
   connect
   exec 8>"$data/janela"
   flock -n 8 || die "A Sonoteca já está aberta."
-  LD_LIBRARY_PATH="$here/out/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$here/out/player" "$@" 9>&-
+  LD_LIBRARY_PATH="$here/out/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" setpriv --pdeathsig TERM "$out/player" "$@" 9>&-
 }
 
 serve() {
@@ -116,6 +133,11 @@ serve() {
 }
 # Tailscale primeiro, porque funciona também fora de casa; senão, o endereço na rede local.
 address() {
+  if [ $mac ]; then
+    found=$(ifconfig | awk '$1 == "inet" { split($2, a, "."); if (a[1] == 100 && a[2] > 63 && a[2] < 128) { print $2; exit } }')
+    [ -n "$found" ] || found=$(ipconfig getifaddr "$(route -n get default 2>/dev/null | awk '/interface:/ { print $2 }')" 2>/dev/null) || true
+    echo "$found"; return
+  fi
   found=$(ip -4 -o addr show dev tailscale0 2>/dev/null | sed -n '1s/.* inet \([0-9.]*\).*/\1/p')
   [ -n "$found" ] || found=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')
   echo "$found"
@@ -142,11 +164,11 @@ pair() {
   done
   echo "O servidor está ligado: o celular já pode conectar."
 }
-phones() { flock "$data/celulares.trava" "$here/out/celular" "$@"; }
+phones() { flock "$data/celulares.trava" "$out/celular" "$@"; }
 
 case ${1:-} in
   "") open_player ;;
-  importar) shift; need_ffmpeg; connect; "$here/out/importer" "$@" ;;
+  importar) shift; need_ffmpeg; connect; setpriv --pdeathsig TERM "$out/importer" "$@" ;;
   servidor) serve ;;
   celular) shift; pair "$@" ;;
   celulares)
@@ -157,6 +179,7 @@ case ${1:-} in
       *) die "Use: sonoteca celulares ou sonoteca celulares remover NOME" ;;
     esac ;;
   atalho)
+    [ -z "$mac" ] || die "No macOS não precisa: a Sonoteca já aparece em Aplicativos."
     apps=${XDG_DATA_HOME:-$HOME/.local/share}
     mkdir -p "$apps/applications" "$apps/icons/hicolor/scalable/apps"
     cp "$here/assets/sonoteca.svg" "$apps/icons/hicolor/scalable/apps/sonoteca.svg"
