@@ -14,15 +14,17 @@ set -eu
 self=$(readlink -f "$0"); here=$(dirname "$self")
 port=${SONOTECA_PORT:-8180}; dbport=$((port + 1)); phoneport=$((port + 2))
 data=${SONOTECA_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/sonoteca}
-out=$here/out; bin=$here/out/pg/usr/lib/postgresql/19/bin; locale=C.UTF-8; mac=
+out=$here/out; media=$out/media; bin=$here/out/pg/usr/lib/postgresql/19/bin; locale=C.UTF-8; mac=
 if [ "$(uname -s)" = Darwin ]; then
   mac=1; locale=en_US.UTF-8
   # No .app, os programas ficam em Contents/MacOS.
-  [ ! -d "$here/../MacOS" ] || out=$(cd "$here/../MacOS" && pwd)
-  # flock, setpriv e setsid vêm junto, porque o macOS não tem. Aberto pelo Finder, o PATH não inclui o Homebrew.
+  if [ -d "$here/../MacOS" ]; then out=$(cd "$here/../MacOS" && pwd); media=$out; fi
+  # flock, setpriv e setsid vêm junto, porque o macOS não tem.
   tmp=${TMPDIR:-/tmp}
-  export PATH="$out:/opt/homebrew/bin:/usr/local/bin:$PATH" XDG_RUNTIME_DIR="${tmp%/}"
+  export PATH="$out:$PATH" XDG_RUNTIME_DIR="${tmp%/}"
 fi
+# O mpv e o ffmpeg são os que vêm junto, mesmo que o sistema tenha outros.
+export PATH="$media:$PATH"
 export SONOTECA_URL="http://127.0.0.1:$port" SONOTECA_ASSETS="$here/assets" SONOTECA_CELULARES="$data/celulares"
 
 die() {
@@ -57,6 +59,7 @@ connect() {
 }
 prepare() {
   for f in api phone importer player; do [ -x "$out/$f" ] || die "Falta compilar: rode ./build.sh"; done
+  for f in mpv ffmpeg ffprobe; do [ -x "$media/$f" ] || die "Falta compilar: rode ./build.sh"; done
   command -v curl >/dev/null || die "Instale o curl."
   mkdir -p "$data"; chmod 700 "$data"
   exec 9>"$data/trava"
@@ -106,12 +109,8 @@ migrate() {
     { cat "$m"; echo; echo "INSERT INTO schema_migrations (name) VALUES ('$name');"; } | sql -1 >/dev/null || die "A migração $name falhou; nada foi alterado por ela."
   done
 }
-brew=${mac:+ No Terminal: brew install mpv ffmpeg}
-need_ffmpeg() { command -v ffprobe >/dev/null || die "Instale o ffmpeg para ler as músicas.$brew"; }
-
 open_player() {
-  command -v mpv >/dev/null || die "Instale o mpv para tocar música.$brew"
-  need_ffmpeg
+  [ ! -x "$media/mpv" ] || "$media/mpv" --version >/dev/null 2>&1 || die "Faltam as bibliotecas de som do sistema: instale libpulse e alsa-lib."
   # O player guarda os caminhos, então eles precisam ser completos.
   n=$#
   while [ "$n" -gt 0 ]; do
@@ -176,7 +175,7 @@ phones() { flock "$data/celulares.trava" "$out/phone" "$@"; }
 
 case ${1:-} in
   "") open_player ;;
-  import|importar) shift; need_ffmpeg; connect; setpriv --pdeathsig TERM "$out/importer" "$@" ;;
+  import|importar) shift; connect; setpriv --pdeathsig TERM "$out/importer" "$@" ;;
   server|servidor) serve ;;
   phone|celular) shift; pair "$@" ;;
   phones|celulares)

@@ -17,3 +17,4 @@ blood pkg fetch
 for p in api phone importer player; do blood build $p.main --release -o out/$p; done
 for p in flock setpriv setsid launcher; do clang -O2 -Wall -Wextra -Werror -o out/$p packaging/macos/$p.c; done
 [ -e out/pg/ready ] || packaging/macos/postgres.sh
+packaging/media.sh

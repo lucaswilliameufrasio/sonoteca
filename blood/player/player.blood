@@ -53,7 +53,7 @@ priv fn mpv_process(socket: str, ao: str, done: std.sync.Channel<Done>, wake: vi
     for i in 1..args.len() { cmd.args.push(args[i].clone()) }
     let why = "O mpv fechou. Toque de novo para continuar."
     let out = std.sys.run_bytes(cmd, 65_536) catch { _ => std.sys.BytesOutput { status: std.sys.Exit.Code(127), stdout: [] } }
-    if out.status == std.sys.Exit.Code(127) { why = "Instale o mpv para tocar música." }
+    if out.status == std.sys.Exit.Code(127) { why = "O tocador não abriu. Instale a Sonoteca de novo." }
     let _ = done.send(Done.Ended { why })
     let _ = try std.sys.Net.send(wake, [1u8])
 }

@@ -36,7 +36,5 @@ rm -rf "$dir"; mv "$dir.novo" "$dir"
 ln -sf "$app/sonoteca" "$HOME/.local/bin/sonoteca"
 if [ "$arch" = arm64 ]; then
   echo "Pronto: a Sonoteca está em Aplicativos, na sua pasta pessoal."
-  PATH=$PATH:/opt/homebrew/bin:/usr/local/bin; hint=" (com o Homebrew: brew install mpv ffmpeg)"
-else "$app/sonoteca" shortcut; hint=; fi
-for c in mpv ffprobe; do command -v $c >/dev/null || echo "Falta instalar: $([ $c = mpv ] && echo mpv || echo ffmpeg)$hint"; done
+else "$app/sonoteca" shortcut; fi
 case ":$PATH:" in *":$HOME/.local/bin:"*) echo "Para abrir pelo terminal: sonoteca" ;; *) echo "Para abrir pelo terminal: $HOME/.local/bin/sonoteca" ;; esac

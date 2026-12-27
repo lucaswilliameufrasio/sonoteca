@@ -40,6 +40,10 @@ jobs:
           path: .cache
           key: blood-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Dockerfile', 'cc-ui', 'package.lock', 'blood/**') }}
           restore-keys: blood-${{ runner.os }}-${{ runner.arch }}-
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: out/media
+          key: media-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packaging/media.sh') }}
       - name: Deixa os arquivos do contêiner no nome de quem executa
         run: echo "SONOTECA_DOCKER_USER=$(id -u):$(id -g)" >> "$GITHUB_ENV"
       - name: Compila
@@ -67,7 +71,7 @@ jobs:
       - name: Instala o .deb e o que os testes usam
         run: |
           sudo apt-get update
-          sudo apt-get install -y ./dist/*.deb xvfb openbox xdotool jq file fuse3 zbar-tools mesa-vulkan-drivers
+          sudo apt-get install -y ./dist/*.deb ffmpeg xvfb openbox xdotool jq file fuse3 zbar-tools mesa-vulkan-drivers
           demo/generate.sh "$RUNNER_TEMP/demo"
       - name: Testa o .deb
         run: xvfb-run -a -s "-screen 0 1440x900x24" sh -c 'openbox & sleep 1; bench/package.sh /opt/sonoteca/sonoteca "$RUNNER_TEMP/demo" screenshots/deb'
@@ -106,12 +110,15 @@ jobs:
           path: |
             .cache
             out/pg
-          key: macos-${{ runner.arch }}-${{ hashFiles('packaging/macos/postgres.sh', 'packaging/macos/compile.sh') }}
+            out/media
+          key: macos-${{ runner.arch }}-${{ hashFiles('packaging/macos/postgres.sh', 'packaging/macos/compile.sh', 'packaging/media.sh') }}
       - name: Compila
-        run: ./build.sh
+        run: |
+          brew install ninja pkgconf
+          ./build.sh
       - name: Empacota
         run: |
-          brew install mpv ffmpeg librsvg
+          brew install librsvg
           packaging/package.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -129,6 +136,9 @@ jobs:
         run: |
           SONOTECA_RELEASE="file://$PWD/dist" sh dist/sonoteca-installer.sh
           [ "$("$HOME/.local/bin/sonoteca" --version)" = "$(cat VERSION)" ]
+          # Só para gerar as músicas de teste: o app usa o que vem com ele, e não há mpv aqui.
+          brew install ffmpeg
+          if command -v mpv; then exit 1; fi
           demo/generate.sh "$RUNNER_TEMP/demo"
           bench/package.sh "$HOME/Applications/Sonoteca.app/Contents/Resources/sonoteca" "$RUNNER_TEMP/demo" screenshots
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

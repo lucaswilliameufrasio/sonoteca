@@ -12,6 +12,7 @@ docker image inspect sonoteca-blood:0.0.21 >/dev/null 2>&1 || docker build -t so
 ./b blood build player.main --release -o out/player
 ./b cp /usr/local/lib/libwgpu_native.so /work/out/lib/
 packaging/postgres.sh
+packaging/media.sh
 case ${1:-} in comparison|comparacao) ;; *) exit 0 ;; esac
 # Mesmo alvo de CPU do padrão do Blood.
 docker run --rm -e RUSTFLAGS="-C target-cpu=x86-64-v3" -v "$PWD/rust:/w" -v music-cargo:/usr/local/cargo/registry -w /w rust:1.100.1-slim-trixie cargo build --release --locked

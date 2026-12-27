@@ -31,7 +31,7 @@ Sonoteca é uma [coleção de sons](https://dicionario.priberam.org/sonoteca). O
 
 ## Instalar
 
-Para Linux (x86_64 e arm64) e Mac com Apple Silicon, com `mpv` e `ffmpeg`. Os arquivos ficam nas
+Para Linux (x86_64 e arm64) e Mac com Apple Silicon. Tudo o que toca e lê as músicas vem junto. Os arquivos ficam nas
 [releases](https://github.com/lucaswilliameufrasio/sonoteca/releases/latest).
 
 ```sh
@@ -44,16 +44,16 @@ O instalador descobre o seu sistema, não pede senha e confere o arquivo baixado
 |---|---|
 | Linux x86_64 | glibc 2.38, processador com AVX2 e placa com Vulkan |
 | Linux arm64 | glibc 2.38, processador ARMv8.2 com dotprod (Raspberry Pi 5 serve, o 4 não) e placa com Vulkan |
-| Mac com Apple Silicon | macOS 15 ou mais novo. `mpv` e `ffmpeg` vêm do [Homebrew](https://brew.sh): `brew install mpv ffmpeg` |
+| Mac com Apple Silicon | macOS 15 ou mais novo |
 
-O banco de dados vai junto, liga quando o app abre e desliga quando ele fecha. Seus dados ficam em `~/.local/share/sonoteca`,
+O banco de dados também vai junto, liga quando o app abre e desliga quando ele fecha. Seus dados ficam em `~/.local/share/sonoteca`,
 também no Mac.
 
 ### Outras formas no Linux
 
 | Forma | Como |
 |---|---|
-| Ubuntu 24.04, Debian 13 ou mais novos | Baixe o `.deb` (`amd64` ou `arm64`) e rode `sudo apt install ./sonoteca_*.deb`, que já traz `mpv` e `ffmpeg` |
+| Ubuntu 24.04, Debian 13 ou mais novos | Baixe o `.deb` (`amd64` ou `arm64`) e rode `sudo apt install ./sonoteca_*.deb` |
 | Sem instalar | Baixe o `.AppImage` (`x86_64` ou `aarch64`), marque como executável e abra |
 
 ### Baixar pelo navegador no Mac
@@ -124,7 +124,9 @@ Os comandos em português da versão 0.2.0, como `sonoteca celular` e `sonoteca 
 
 ## Como é feito
 
-Player, servidor e importador são escritos em [Blood](https://blood-lang.org). O som sai pelo `mpv` e os
+Player, servidor e importador são escritos em [Blood](https://blood-lang.org). O som sai pelo `mpv` e as
+etiquetas e capas são lidas com o `ffmpeg`, em versões só de áudio, sob a LGPL, que o `packaging/media.sh` compila do
+código oficial. Os
 dados ficam num PostgreSQL 19 que só o app usa. Banco e servidor atendem só em `127.0.0.1`. Quem fala com o celular é
 outro programa, que confere o token e só aceita as rotas do app.
 
