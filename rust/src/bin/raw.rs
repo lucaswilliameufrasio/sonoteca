@@ -2,6 +2,7 @@
 use api::*;
 use axum::{
     Json, Router,
+    body::Bytes,
     extract::{DefaultBodyLimit, Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
@@ -11,6 +12,7 @@ use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod, Runtime};
 use tokio_postgres::{NoTls, Row, types::ToSql};
 
 enum Failure {
+    BadBody,
     NotFound,
     Db(Box<dyn std::error::Error + Send + Sync>),
 }
@@ -24,6 +26,7 @@ impl<E: std::error::Error + Send + Sync + 'static> From<E> for Failure {
 impl IntoResponse for Failure {
     fn into_response(self) -> Response {
         match self {
+            Self::BadBody => StatusCode::BAD_REQUEST.into_response(),
             Self::NotFound => StatusCode::NOT_FOUND.into_response(),
             Self::Db(e) => {
                 eprintln!("erro no banco: {e}");
@@ -89,8 +92,9 @@ async fn history(State(db): State<Pool>) -> Reply<Vec<Play>> {
     ))
 }
 
-async fn play(State(db): State<Pool>, Path(id): Path<i64>) -> Reply<Counted> {
-    let found = rows(&db, PLAY, &[&id]).await?;
+async fn play(State(db): State<Pool>, Path(id): Path<i64>, body: Bytes) -> Reply<Counted> {
+    let (at, key) = heard(&body).ok_or(Failure::BadBody)?;
+    let found = rows(&db, PLAY, &[&id, &at, &key]).await?;
     found
         .first()
         .map(|r| Json(Counted { play_count: r.get(0) }))

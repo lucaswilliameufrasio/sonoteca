@@ -4,10 +4,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 version=$(cat VERSAO); name=Sonoteca-$version-macos-arm64
-for f in api celular importer player flock setpriv abrir pg/pronto; do [ -e "out/$f" ] || { echo "falta out/$f: rode ./build.sh"; exit 1; }; done
+for f in api celular importer player flock setpriv setsid abrir pg/pronto; do [ -e "out/$f" ] || { echo "falta out/$f: rode ./build.sh"; exit 1; }; done
 rm -rf dist; mkdir -p dist; work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 app=$work/imagem/Sonoteca.app; res=$app/Contents/Resources; mkdir -p "$app/Contents/MacOS" "$res"/{out,migrations,licencas}
-for f in api celular importer player flock setpriv abrir; do cp "out/$f" "$app/Contents/MacOS/"; done
+for f in api celular importer player flock setpriv setsid abrir; do cp "out/$f" "$app/Contents/MacOS/"; done
 cp sonoteca VERSAO LICENSE "$res/"; cp -R assets "$res/"; rm -f "$res"/assets/fontes/*.py
 cp migrations/*.up.sql "$res/migrations/"
 cp -R out/pg "$res/out/"; rm "$res/out/pg/pronto"; mv "$res/out/pg/licencas" "$res/licencas/postgresql"

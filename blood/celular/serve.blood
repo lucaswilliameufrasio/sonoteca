@@ -218,7 +218,7 @@ priv fn Link.answer(mut l: Link, ask: Ask, setup: Setup) -> bool needs { std.sys
             let text = std.json.encode(Lyrics { verses: lyrics.of(path) })
             l.reply(200, "application/json", text, keep)
         },
-        .Library => l.pass(ask, "${setup.url}/library")?,
+        .Library => l.pass(ask, "${setup.url}/library?artista=sempre")?,
         .Pass(path) => l.pass(ask, "${setup.url}$path")?,
     }
 }
@@ -301,14 +301,14 @@ pub fn worker(visits: std.sync.Channel<Visit>, open: std.sync.Mutex<Vec<u32>>, s
     }
 }
 
-/// Aceita conexões enquanto houver celular pareado; sem nenhum, a porta fica fechada. Volta quando
-/// chega um sinal para parar.
+/// Abre a porta quando há celular pareado. Depois de aberta, fica assim até o programa terminar: quem
+/// perdeu o acesso recebe 401, e não o silêncio de um computador desligado. Volta quando chega um sinal
+/// para parar.
 pub fn listen(signals: std.sys.SignalWatcher, visits: std.sync.Channel<Visit>, open: std.sync.Mutex<Vec<u32>>, setup: Setup) needs { std.sys.Host, std.os.Libc } {
     let door: Option<std.os.Fd> = .None
     let warned = false
     while (try std.sys.Signals.try_recv(signals)) is .Ok(.None) {
-        let wanted = read_phones(setup.phones).len() > 0
-        if wanted && door is .None {
+        if door is .None && read_phones(setup.phones).len() > 0 {
             match try std.sys.Net.listen(std.sys.SocketAddr.unspecified(setup.port), std.sys.ListenOptions {}) {
                 .Ok(fd) => {
                     let _ = try std.sys.Net.set_nonblocking(fd, true)
@@ -318,10 +318,6 @@ pub fn listen(signals: std.sys.SignalWatcher, visits: std.sync.Channel<Visit>, o
                 },
                 .Err(e) => if !warned { warned = true; std.sys.Stdio.eprintln("a porta ${setup.port} não abriu: $e") },
             }
-        }
-        if !wanted && !(door is .None) {
-            shut(std.mem.replace(mut door, .None))
-            std.sys.Stdio.eprintln("nenhum celular pareado: porta fechada")
         }
         welcome(signals, door, visits, open)
     }

@@ -18,7 +18,7 @@ if [ "$(uname -s)" = Darwin ]; then
   mac=1; locale=en_US.UTF-8
   # No .app, os programas ficam em Contents/MacOS.
   [ ! -d "$here/../MacOS" ] || out=$(cd "$here/../MacOS" && pwd)
-  # flock e setpriv vêm junto, porque o macOS não tem. Aberto pelo Finder, o PATH não inclui o Homebrew.
+  # flock, setpriv e setsid vêm junto, porque o macOS não tem. Aberto pelo Finder, o PATH não inclui o Homebrew.
   tmp=${TMPDIR:-/tmp}
   export PATH="$out:/opt/homebrew/bin:/usr/local/bin:$PATH" XDG_RUNTIME_DIR="${tmp%/}"
 fi
@@ -37,7 +37,8 @@ sql() { PGPASSWORD=$secret pgrun psql -qXtA -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "
 alive() { curl -fs -o /dev/null -m 2 "$SONOTECA_URL/healthz"; }
 
 stop() {
-  trap - EXIT INT TERM HUP
+  # Um segundo Ctrl+C não interrompe o desligamento, que já está em curso.
+  trap - EXIT; trap '' INT TERM HUP
   for p in ${phone:-} ${api:-}; do kill "$p" 2>/dev/null || true; wait "$p" 2>/dev/null || true; done
   pgrun pg_ctl -D "$data/banco" -m fast -w -t 30 stop >/dev/null 2>&1 || true
   [ -z "${db_pid:-}" ] || wait "$db_pid" 2>/dev/null || true
@@ -74,8 +75,9 @@ start() {
   fi
   secret=$(cat "$data/senha")
   trap stop EXIT; trap 'exit 130' INT TERM HUP
-  # Direto, e não pelo pg_ctl, para o banco também desligar se este script for morto à força.
-  LC_ALL=$locale setpriv --pdeathsig INT "$bin/postgres" -D "$data/banco" -c listen_addresses=127.0.0.1 -c port="$dbport" \
+  # Direto, e não pelo pg_ctl, para o banco também desligar se este script for morto à força. Em outra
+  # sessão, porque o Ctrl+C chega a todo o grupo e o banco só pode desligar depois do servidor.
+  LC_ALL=$locale setsid setpriv --pdeathsig INT "$bin/postgres" -D "$data/banco" -c listen_addresses=127.0.0.1 -c port="$dbport" \
     -c unix_socket_directories= -c max_connections=30 -c jit=off >>"$data/banco.log" 2>&1 9>&- &
   db_pid=$!; i=0
   until pgrun pg_isready -q -h 127.0.0.1 -p "$dbport" -U music -d postgres; do
@@ -128,8 +130,13 @@ serve() {
   start
   echo "Servidor ligado. Ctrl+C desliga."
   [ -s "$SONOTECA_CELULARES" ] || echo "Nenhum celular tem acesso ainda. Para parear: sonoteca celular"
-  while kill -0 "$api" 2>/dev/null && kill -0 "$phone" 2>/dev/null; do sleep 1 & wait $! || true; done
-  die "O servidor parou sozinho. Veja $data/servidor.log e $data/celular.log"
+  while kill -0 "$api" 2>/dev/null && kill -0 "$phone" 2>/dev/null; do sleep 1 & wait $! 2>/dev/null || true; done
+  # Os dois também recebem o Ctrl+C e só terminam com 0 quando alguém pediu. Isso conta quando este script
+  # não vê o sinal: aberto com & por outro script, ele o ignora.
+  for p in "$api" "$phone"; do
+    kill -0 "$p" 2>/dev/null || wait "$p" || die "O servidor parou sozinho. Veja $data/servidor.log e $data/celular.log"
+  done
+  exit 130
 }
 # Tailscale primeiro, porque funciona também fora de casa; senão, o endereço na rede local.
 address() {

@@ -65,7 +65,8 @@ is "corpo grande demais" "$(head -c 1100000 /dev/zero | mycode -XPOST --data-bin
 echo "- áudio"
 id=$(my $u/library | jq '.tracks[]|select(.title=="Chuva longa").id'); a=$u/tracks/$id/audio
 want=$(sum < "$big")
-is "biblioteca igual à local" "$(my $u/library | sum)" "$(curl -s $local/library | sum)"
+is "biblioteca igual à local, com o artista do álbum na faixa sem artista" "$(my $u/library | jq -cS . | sum)" "$(curl -s $local/library | jq -cS '(.albums | map({ key: "\(.id)", value: .artist }) | from_entries) as $of | .tracks |= map(if .artist == "" then .artist = $of["\(.album_id)"] else . end)' | sum)"
+is "para o player, a faixa sem artista próprio continua vazia" "$(curl -s $local/library | jq '[.tracks[]|select(.artist=="")]|length > 0')$(my $u/library | jq '[.tracks[]|select(.artist=="")]|length')" true0
 is "arquivo inteiro" "$(my $a | sum)" "$want"
 is "HEAD" "$(my -I $a | tr -d '\r' | grep -iE '^(HTTP|content-(length|type)|accept-ranges)' | sort | paste -sd ' ')" "Accept-Ranges: bytes Content-Length: $size Content-Type: audio/flac HTTP/1.1 200 OK"
 range() { my -H "Range: bytes=$1" -D "$work/h" $a | sum; printf ' '; tr -d '\r' < "$work/h" | awk '/^HTTP/ { print $2 } /^Content-(Range|Length)/ { print $NF }' | paste -sd ' '; }
@@ -94,6 +95,19 @@ album=$(my $u/library | jq '[.albums[]|select(.has_cover)][0].id'); bare=$(my $u
 is "capa, e álbum sem capa" "$(my -w '%{content_type}' $u/albums/$album/cover -o "$work/capa.jpg")$(file -b --mime-type "$work/capa.jpg")$(mycode $u/albums/$bare/cover)" image/jpegimage/jpeg404
 is "curtir no celular aparece no computador" "$(mycode -XPUT $u/tracks/$id/like)$(curl -s $local/library | jq ".tracks[]|select(.id==$id).liked")$(mycode -XDELETE $u/tracks/$id/like)$(mycode -XPUT $u/tracks/99999/like)" 204true204404
 is "ouvida" "$(mycode -XPOST $u/tracks/$id/plays)$(my $u/library | jq ".tracks[]|select(.id==$id).play_count")$(mycode -XPOST $u/tracks/99999/plays)" 2041404
+# Uma ouvida com identificação própria: o celular pode reenviar sem contar de novo.
+play() { mycode -XPOST -d "$1" $u/tracks/$timed/plays; }
+heard() { my $u/library | jq -c ".tracks[]|select(.id==$timed)|[.play_count,.last_played_ms]"; }
+key=0b9f3c52-6d1e-4c7a-9a55-3f0c8e1d2a77; at=1790000000123
+body() { echo "{\"id\":\"${1}${key:1}\",\"at\":$2}"; }
+is "ouvida com id e hora" "$(play "$(body 0 $at)")$(heard)" "204[1,$at]"
+is "id repetido não conta de novo, nem em maiúsculas ou em outra faixa" "$(play "$(body 0 $((at + 5)))")$(play "{\"id\":\"${key^^}\",\"at\":$at}")$(mycode -XPOST -d "$(body 0 $at)" $u/tracks/$id/plays)$(heard)$(my $u/library | jq ".tracks[]|select(.id==$id).play_count")" "204204204[1,$at]1"
+is "20 reenvios ao mesmo tempo contam uma vez" "$(for _ in $(seq 20); do play "$(body 1 $((at + 1000)))" & done; wait 2>/dev/null)$(heard)" "$(printf '204%.0s' {1..20})[2,$((at + 1000))]"
+is "ouvida antiga conta, mas não volta a data" "$(play "$(body 2 $((at - 1000)))")$(heard)" "204[3,$((at + 1000))]"
+is "corpo inválido" "$(for b in '{' '{}' '[]' ' ' "{\"id\":\"$key\"}" "{\"at\":$at}" "{\"id\":\"abc\",\"at\":$at}" "$(body 3 0)" "$(body 3 -5)" "$(body 3 "\"$at\"")" "$(body 3 1.5)"; do play "$b"; done)$(heard)" "$(printf '400%.0s' {1..11})[3,$((at + 1000))]"
+is "id novo em faixa que não existe" "$(mycode -XPOST -d "$(body 3 $at)" $u/tracks/99999/plays)" 404
+is "hora no futuro vira a de agora" "$(play "$(body 3 9223372036854775807)")$(heard | jq -c --argjson now "$(date +%s%3N)" '[.[0], .[1] <= $now + 1000, .[1] > $now - 60000]')" "204[4,true,true]"
+is "20 ouvidas sem corpo ao mesmo tempo contam 20" "$(for _ in $(seq 20); do mycode -XPOST $u/tracks/$timed/plays & done; wait 2>/dev/null)$(heard | jq '.[0]')" "$(printf '204%.0s' {1..20})24"
 is "criar lista" "$(mycode -XPOST -H 'content-type: application/json' -d "{\"name\":\"Domingo à noite\",\"tracks\":[$id,$timed]}" $u/playlists)$(my $u/library | jq -c '.playlists')" "204[{\"id\":1,\"name\":\"Domingo à noite\",\"tracks\":[$id,$timed]}]"
 is "editar e apagar lista" "$(mycode -XPUT -d "{\"name\":\"Só uma\",\"tracks\":[$timed]}" $u/playlists/1)$(my $u/library | jq -c '.playlists[0].tracks')$(mycode -XDELETE $u/playlists/1)$(mycode -XDELETE $u/playlists/1)" "204[$timed]204404"
 is "lista com corpo inválido" "$(mycode -XPOST -d '{' $u/playlists)" 400
@@ -142,7 +156,7 @@ is "dois celulares na lista" "$("$app" celulares | cut -d, -f1 | paste -sd,)" "C
 "$app" celulares remover Celular da Lu >/dev/null
 is "token revogado para na hora; o outro continua" "$(mycode $u/library)$(code -H "Authorization: Bearer $other" $u/library)" 401200
 "$app" celulares remover Tablet >/dev/null; sleep 1.5
-is "sem nenhum celular, a porta fecha" "$(open)" 0
+is "removido o último, a porta segue aberta e responde 401" "$(open)$(mycode $u/library)$(code -H "Authorization: Bearer $other" $u/library)" 1401401
 is "nenhum token nos registros" "$(cat "$SONOTECA_DATA"/*.log "$work/servidor.txt" | grep -cF -e "$token" -e "$other")" 0
 
 echo "- desligar"
@@ -154,4 +168,23 @@ left=$(names); is "para na hora; só pode sobrar o sleep de 1 segundo do script"
 sleep 1.2
 is "nada continua ligado" "$(names)$(ss -Hltn "sport >= :$port and sport <= :$((port + 2))" | wc -l)" 0
 is "pareamento continua na próxima vez" "$("$app" celulares | cut -d, -f1)" Outro
+
+echo "- ligar de novo e desligar, num terminal"
+terminal() { python3 -I "$root/bench/terminal.py" "$app" "$@"; }
+"$app" celulares remover Outro >/dev/null
+is "Ctrl+C desliga calado" "$(terminal ctrl-c "ss -Hltn 'sport = :$((port + 2))' | wc -l > $work/porta.txt")" "código 130"
+is "ligado sem celular pareado, a porta fica fechada" "$(cat "$work/porta.txt")" 0
+token=$(pair "De volta")
+again="curl -s -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer $token' -d '$(body 0 $at)' $u/tracks/$timed/plays > $work/de-novo.txt; curl -s $local/library | jq '.tracks[]|select(.id==$timed).play_count' >> $work/de-novo.txt"
+is "Ctrl+C duas vezes" "$(terminal ctrl-c-duas "$again")" "código 130"
+is "id repetido não conta nem depois de reiniciar" "$(cat "$work/de-novo.txt")" 20424
+for how in grupo-int grupo-term term hup grupo-hup fechar; do is "desliga calado: $how" "$(terminal $how)" "código 130"; done
+is "Ctrl+C com o sinal ignorado por quem abriu" "$(terminal ignorado)" "código 130"
+for who in api celular; do is "queda de verdade avisa: $who" "$(terminal $who | grep -c 'parou sozinho.*código 1$')" 1; done
+# Um pedido preso no banco quando chega o Ctrl+C: o banco só pode desligar depois de a resposta sair.
+slow="PGPASSWORD=\$(cat $SONOTECA_DATA/senha) $root/out/pg/usr/lib/postgresql/19/bin/psql -qX -h 127.0.0.1 -p $((port + 1)) -U music -c 'BEGIN; LOCK TABLE plays; SELECT pg_sleep(2.5); COMMIT' >/dev/null 2>&1 & sleep .7; curl -s -o /dev/null -w '%{http_code}' -XPOST $local/tracks/$timed/plays > $work/lento.txt & sleep .5"
+is "Ctrl+C com um pedido em andamento" "$(terminal ctrl-c "$slow")" "código 130"
+is "o pedido termina antes de o banco desligar" "$(cat "$work/lento.txt")" 200
+is "o banco sempre desligou direito" "$(grep -c 'not properly shut down\|automatic recovery' "$SONOTECA_DATA/banco.log")$(tail -1 "$SONOTECA_DATA/banco.log" | grep -c 'database system is shut down')" 01
+sleep 1.2; is "nada continua ligado depois de tudo" "$(names)" ""
 echo "tudo certo"

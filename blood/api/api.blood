@@ -37,7 +37,7 @@ pub struct Saved { id: i64 }
 @derive(std.Json, sql.Row)
 pub struct AlbumItem { id: i64, title: str, artist: str, year: i64, has_cover: bool }
 
-/// `artist` só vem quando é diferente do artista do álbum. `last_played_ms` é 0 se nunca tocou.
+/// `artist` vazio quer dizer o mesmo do álbum; ver `library`. `last_played_ms` é 0 se nunca tocou.
 @derive(std.Json, sql.Row)
 pub struct TrackItem { id: i64, album_id: i64, number: i64, title: str, artist: str, duration_ms: i64, codec: str, path: str, play_count: i64, liked: bool, added_ms: i64, last_played_ms: i64, modified_ms: i64 }
 
@@ -55,6 +55,10 @@ struct PlaylistRow { id: i64, name: str, tracks: str }
 
 @derive(std.Json)
 pub struct Located { path: str }
+
+/// Ouvida que o celular pode reenviar: `id` é um UUID dele e `at` é quando tocou, em milissegundos.
+@derive(std.Json)
+pub struct Heard { id: str, at: i64 }
 
 @derive(std.Json)
 pub struct Counted { play_count: i64 }
@@ -76,9 +80,13 @@ pub fn history() -> Vec<Play> needs { sql.Db } fails { sql.Error } {
     sql"SELECT p.id, p.track_id, t.title, a.name AS artist, (extract(epoch FROM p.played_at) * 1000)::bigint AS played_at_ms FROM plays p JOIN tracks t ON t.id = p.track_id JOIN albums l ON l.id = t.album_id JOIN artists a ON a.id = l.artist_id ORDER BY p.id DESC LIMIT 50".query_as<Play>()?
 }
 
-/// Soma uma execução e guarda no histórico, na mesma instrução. `None` se a faixa não existe.
-pub fn play(id: i64) -> Option<Counted> needs { sql.Db } fails { sql.Error } {
-    let .Some(play_count) = sql"WITH t AS (UPDATE tracks SET play_count = play_count + 1, last_played_at = now() WHERE id = $id RETURNING id, play_count), p AS (INSERT INTO plays (track_id) SELECT id FROM t) SELECT play_count FROM t".scalar_opt<i64>()? else { return .None }
+/// Conta uma execução e guarda no histórico, na mesma instrução. `None` se a faixa não existe.
+///
+/// Com `heard`, um `id` já guardado não conta de novo: quem reenvia ao mesmo tempo espera o primeiro no
+/// índice único. A hora informada não passa da de agora, e `last_played_at` nunca volta.
+pub fn play(id: i64, heard: Option<Heard> = .None) -> Option<Counted> needs { sql.Db } fails { sql.Error } {
+    let (at, key): (Option<i64>, Option<str>) = match heard { .Some(h) => (.Some(h.at), .Some(h.id.clone())), .None => (.None, .None) }
+    let .Some(play_count) = sql"WITH p AS (INSERT INTO plays (track_id, played_at, client_id) SELECT id, least(now(), to_timestamp(least($at::bigint, 253402300799999) / 1000.0)), $key::text::uuid FROM tracks WHERE id = $id ON CONFLICT (client_id) WHERE client_id IS NOT NULL DO NOTHING RETURNING track_id, played_at), t AS (UPDATE tracks SET play_count = play_count + 1, last_played_at = greatest(last_played_at, p.played_at) FROM p WHERE tracks.id = p.track_id RETURNING tracks.play_count) SELECT coalesce(t.play_count, tracks.play_count) FROM tracks LEFT JOIN t ON true WHERE tracks.id = $id".scalar_opt<i64>()? else { return .None }
     .Some(Counted { play_count })
 }
 
@@ -89,10 +97,12 @@ pub fn save(n: NewTrack) -> Saved needs { sql.Db } fails { sql.Error } {
 }
 
 /// A biblioteca inteira de uma vez: o player filtra, ordena e busca na memória dele.
-pub fn library() -> Library needs { sql.Db } fails { sql.Error } {
+///
+/// O player usa o artista vazio para saber que é o mesmo do álbum. Com `full`, vem sempre preenchido.
+pub fn library(full: bool = false) -> Library needs { sql.Db } fails { sql.Error } {
     // Álbum que ficou sem faixa (etiqueta corrigida, arquivo removido) não aparece.
     let albums = sql"SELECT l.id, l.title, a.name AS artist, l.year, EXISTS (SELECT 1 FROM covers c WHERE c.album_id = l.id) AS has_cover FROM albums l JOIN artists a ON a.id = l.artist_id WHERE EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = l.id) ORDER BY lower(a.name), l.year, l.id".query_as<AlbumItem>()?
-    let tracks = sql"SELECT id, album_id, number, title, coalesce(artist, '') AS artist, duration_ms, codec, path, play_count, liked, (extract(epoch FROM added_at) * 1000)::bigint AS added_ms, coalesce((extract(epoch FROM last_played_at) * 1000)::bigint, 0) AS last_played_ms, modified_ms FROM tracks ORDER BY album_id, number, path".query_as<TrackItem>()?
+    let tracks = sql"SELECT t.id, t.album_id, t.number, t.title, coalesce(t.artist, CASE WHEN $full THEN a.name END, '') AS artist, t.duration_ms, t.codec, t.path, t.play_count, t.liked, (extract(epoch FROM t.added_at) * 1000)::bigint AS added_ms, coalesce((extract(epoch FROM t.last_played_at) * 1000)::bigint, 0) AS last_played_ms, t.modified_ms FROM tracks t JOIN albums l ON l.id = t.album_id JOIN artists a ON a.id = l.artist_id ORDER BY t.album_id, t.number, t.path".query_as<TrackItem>()?
     let rows = sql"SELECT p.id, p.name, coalesce(string_agg(t.track_id::text, ',' ORDER BY t.position), '') AS tracks FROM playlists p LEFT JOIN playlist_tracks t ON t.playlist_id = p.id GROUP BY p.id ORDER BY lower(p.name), p.id".query_as<PlaylistRow>()?
     let playlists: Vec<Playlist> = []
     for r in rows { playlists.push(Playlist { id: r.id, name: r.name.clone(), tracks: ids(r.tracks) }) }
@@ -170,7 +180,7 @@ priv fn answer(route: u32, req: http.Request) -> http.Response needs { sql.Db } 
         let n = req.json<NewTrack>() catch { _ => return empty(400) }
         return http.Response.json(200, save(n)?)
     }
-    if route == LIBRARY { return http.Response.json(200, library()?) }
+    if route == LIBRARY { return http.Response.json(200, library((std.bytes.to_str(req.query()) ?? "") == "artista=sempre")?) }
     if route == NEW_LIST {
         let list = req.json<NewPlaylist>() catch { _ => return empty(400) }
         return match save_playlist(0, list)? { .Some(s) => http.Response.json(200, s), .None => empty(404) }
@@ -199,7 +209,14 @@ priv fn answer(route: u32, req: http.Request) -> http.Response needs { sql.Db } 
         return match located(id)? { .Some(l) => http.Response.json(200, l), .None => empty(404) }
     }
     if route == PLAY {
-        return match play(id)? { .Some(c) => http.Response.json(200, c), .None => empty(404) }
+        let heard: Option<Heard> = .None
+        if req.body_bytes().len > 0 {
+            let h = req.json<Heard>() catch { _ => return empty(400) }
+            let _ = std.Uuid.parse(h.id) catch { _ => return empty(400) }
+            if h.at <= 0 { return empty(400) }
+            heard = .Some(h)
+        }
+        return match play(id, heard)? { .Some(c) => http.Response.json(200, c), .None => empty(404) }
     }
     empty(404)
 }
