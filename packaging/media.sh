@@ -44,7 +44,7 @@ get vulkan-headers 836b7b577972bbc7b263a0f42471dae3763f73b1c9936c07995abf53daaaa
 export PYTHONPATH=$work/markupsafe/src:$work/jinja/src PYTHONDONTWRITEBYTECODE=1
 # Só o que foi compilado aqui, para nada do Homebrew entrar sem querer.
 export PKG_CONFIG_PATH=$pre/lib/pkgconfig
-[ "$(uname -s)" != Darwin ] || export PKG_CONFIG_LIBDIR=$pre/lib/pkgconfig
+[ "$(uname -s)" != Darwin ] || export PKG_CONFIG_LIBDIR=$pre/lib/pkgconfig CMAKE=/usr/bin/false
 build() {
   python3 "$work/meson/meson.py" setup b --prefix="$pre" --libdir=lib --buildtype=release --default-library=static \
     --prefer-static --wrap-mode=nofallback -Dauto_features=disabled "$@"
