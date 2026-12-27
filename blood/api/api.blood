@@ -20,6 +20,7 @@ priv const SAVE_COVER: u32 = 13
 priv const NEW_LIST: u32 = 14
 priv const SAVE_LIST: u32 = 15
 priv const REMOVE_LIST: u32 = 16
+priv const PATH: u32 = 17
 
 @derive(std.Json, sql.Row)
 pub struct Track { id: i64, number: i64, title: str, artist: str, album: str, duration_ms: i64, codec: str, play_count: i64 }
@@ -51,6 +52,9 @@ pub struct NewPlaylist { name: str, tracks: Vec<i64> }
 
 @derive(sql.Row)
 struct PlaylistRow { id: i64, name: str, tracks: str }
+
+@derive(std.Json)
+pub struct Located { path: str }
 
 @derive(std.Json)
 pub struct Counted { play_count: i64 }
@@ -108,6 +112,12 @@ pub fn ids(text: str) -> Vec<i64> {
 /// Tira a faixa da biblioteca, com histórico e lugar nas listas. O arquivo não é tocado.
 pub fn remove(id: i64) -> bool needs { sql.Db } fails { sql.Error } {
     sql"DELETE FROM tracks WHERE id = $id RETURNING id".scalar_opt<i64>()? is .Some(_)
+}
+
+/// Onde está o arquivo da faixa, para quem o envia ao celular.
+pub fn located(id: i64) -> Option<Located> needs { sql.Db } fails { sql.Error } {
+    let .Some(path) = sql"SELECT path FROM tracks WHERE id = $id".scalar_opt<str>()? else { return .None }
+    .Some(Located { path })
 }
 
 pub fn like(id: i64, liked: bool) -> bool needs { sql.Db } fails { sql.Error } {
@@ -185,6 +195,9 @@ priv fn answer(route: u32, req: http.Request) -> http.Response needs { sql.Db } 
     if route == TRACK {
         return match track(id)? { .Some(t) => http.Response.json(200, t), .None => empty(404) }
     }
+    if route == PATH {
+        return match located(id)? { .Some(l) => http.Response.json(200, l), .None => empty(404) }
+    }
     if route == PLAY {
         return match play(id)? { .Some(c) => http.Response.json(200, c), .None => empty(404) }
     }
@@ -212,6 +225,7 @@ pub layer Routes: http.Exchange needs { sql.Db, std.sys.Stdio } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(http.Method.Get, "/healthz", HEALTH)?
         b.add_with_plan(http.Method.Get, "/tracks/{id}", TRACK, http.BodyPlan.Worker {})?
+        b.add_with_plan(http.Method.Get, "/tracks/{id}/path", PATH, http.BodyPlan.Worker {})?
         b.add_with_plan(http.Method.Get, "/artists/{id}/tracks", ARTIST, http.BodyPlan.Worker {})?
         b.add_with_plan(http.Method.Get, "/search", SEARCH, http.BodyPlan.Worker {})?
         b.add_with_plan(http.Method.Get, "/history", HISTORY, http.BodyPlan.Worker {})?
