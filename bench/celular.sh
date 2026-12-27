@@ -168,4 +168,23 @@ left=$(names); is "para na hora; só pode sobrar o sleep de 1 segundo do script"
 sleep 1.2
 is "nada continua ligado" "$(names)$(ss -Hltn "sport >= :$port and sport <= :$((port + 2))" | wc -l)" 0
 is "pareamento continua na próxima vez" "$("$app" celulares | cut -d, -f1)" Outro
+
+echo "- ligar de novo e desligar, num terminal"
+terminal() { python3 -I "$root/bench/terminal.py" "$app" "$@"; }
+"$app" celulares remover Outro >/dev/null
+is "Ctrl+C desliga calado" "$(terminal ctrl-c "ss -Hltn 'sport = :$((port + 2))' | wc -l > $work/porta.txt")" "código 130"
+is "ligado sem celular pareado, a porta fica fechada" "$(cat "$work/porta.txt")" 0
+token=$(pair "De volta")
+again="curl -s -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer $token' -d '$(body 0 $at)' $u/tracks/$timed/plays > $work/de-novo.txt; curl -s $local/library | jq '.tracks[]|select(.id==$timed).play_count' >> $work/de-novo.txt"
+is "Ctrl+C duas vezes" "$(terminal ctrl-c-duas "$again")" "código 130"
+is "id repetido não conta nem depois de reiniciar" "$(cat "$work/de-novo.txt")" 20424
+for how in grupo-int grupo-term term hup grupo-hup fechar; do is "desliga calado: $how" "$(terminal $how)" "código 130"; done
+is "Ctrl+C com o sinal ignorado por quem abriu" "$(terminal ignorado)" "código 130"
+for who in api celular; do is "queda de verdade avisa: $who" "$(terminal $who | grep -c 'parou sozinho.*código 1$')" 1; done
+# Um pedido preso no banco quando chega o Ctrl+C: o banco só pode desligar depois de a resposta sair.
+slow="PGPASSWORD=\$(cat $SONOTECA_DATA/senha) $root/out/pg/usr/lib/postgresql/19/bin/psql -qX -h 127.0.0.1 -p $((port + 1)) -U music -c 'BEGIN; LOCK TABLE plays; SELECT pg_sleep(2.5); COMMIT' >/dev/null 2>&1 & sleep .7; curl -s -o /dev/null -w '%{http_code}' -XPOST $local/tracks/$timed/plays > $work/lento.txt & sleep .5"
+is "Ctrl+C com um pedido em andamento" "$(terminal ctrl-c "$slow")" "código 130"
+is "o pedido termina antes de o banco desligar" "$(cat "$work/lento.txt")" 200
+is "o banco sempre desligou direito" "$(grep -c 'not properly shut down\|automatic recovery' "$SONOTECA_DATA/banco.log")$(tail -1 "$SONOTECA_DATA/banco.log" | grep -c 'database system is shut down')" 01
+sleep 1.2; is "nada continua ligado depois de tudo" "$(names)" ""
 echo "tudo certo"

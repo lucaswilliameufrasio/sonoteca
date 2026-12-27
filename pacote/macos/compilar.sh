@@ -15,5 +15,5 @@ PATH=$blood:$PATH
 mkdir -p out
 blood pkg fetch
 for p in api celular importer player; do blood build $p.main --release -o out/$p; done
-for p in flock setpriv abrir; do clang -O2 -Wall -Wextra -Werror -o out/$p pacote/macos/$p.c; done
+for p in flock setpriv setsid abrir; do clang -O2 -Wall -Wextra -Werror -o out/$p pacote/macos/$p.c; done
 [ -e out/pg/pronto ] || pacote/macos/banco.sh

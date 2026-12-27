@@ -2,7 +2,7 @@
 
 Contrato entre o servidor da Sonoteca e o app de celular. O app só usa o que está aqui.
 
-Estado em 2026-12-26: tudo aqui funciona no servidor e é conferido por `bench/celular.sh`.
+Estado em 2026-12-27: tudo aqui funciona no servidor e é conferido por `bench/celular.sh`.
 
 ## Acesso
 
