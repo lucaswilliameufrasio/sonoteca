@@ -2,31 +2,36 @@
 
 Contrato entre o servidor da Sonoteca e o app de celular. O app só usa o que está aqui.
 
-Estado em 2026-12-26: as rotas marcadas com **nova** ainda não existem no servidor. As outras já funcionam.
+Estado em 2026-12-26: tudo aqui funciona no servidor e é conferido por `bench/celular.sh`.
 
 ## Acesso
 
 - Do próprio computador (`127.0.0.1`), o player continua sem senha.
 - De fora, toda rota menos `GET /healthz` exige `Authorization: Bearer TOKEN`. Sem ele, ou com um token
   revogado, a resposta é 401 sem corpo.
-- O servidor só atende fora do computador depois que o dono liga isso (**nova**).
-- O pareamento é um QR mostrado no computador (**nova**), com um token próprio de cada celular:
+- Quem atende os celulares é um programa separado (`blood/celular`), na porta 8182. A API do player e o banco
+  continuam só em `127.0.0.1`, nas portas 8180 e 8181. Com `SONOTECA_PORT`, a porta do celular é essa mais 2.
+- A porta 8182 só abre quando existe celular pareado, e fecha quando o último é removido.
+- `sonoteca celular` cria um token próprio para cada celular e mostra o QR:
 
-  `sonoteca://parear?url=http%3A%2F%2F192.168.0.10%3A8180&token=TOKEN&nome=PC-da-sala`
+  `sonoteca://parear?url=http%3A%2F%2F192.168.0.10%3A8182&token=TOKEN&nome=PC-da-sala`
 
+- `nome` é o do computador. `sonoteca celulares remover NOME` revoga o token, que para de valer no pedido seguinte.
+  Um envio já em andamento termina.
+- O computador guarda só o SHA-256 do token, em `~/.local/share/sonoteca/celulares`.
 - O token tem 43 caracteres (`A-Z a-z 0-9 - _`). O app também deve aceitar URL e token digitados.
 - É HTTP sem TLS. Na rede de casa, quem espiona a rede vê o token; pela Tailscale, o caminho é cifrado.
 
 ## Rotas
 
-IDs são inteiros positivos. `PUT`, `DELETE` e `POST` sem corpo indicado respondem 204, e 404 se o item não existe.
+IDs são inteiros positivos. Rota ou método fora da tabela responde 404. `PUT`, `DELETE` e `POST` sem corpo indicado respondem 204, e 404 se o item não existe.
 
 | Rota | O que faz |
 |---|---|
 | `GET /healthz` | 200 com `ok` |
 | `GET /library` | Biblioteca inteira, no formato abaixo |
-| `GET /tracks/{id}/audio` (**nova**) | O arquivo original. Aceita `Range` (206) e `HEAD`. 404 se o arquivo sumiu |
-| `GET /tracks/{id}/lyrics` (**nova**) | `{"verses":[{"ms":12340,"text":"..."}]}`. `ms` é -1 quando a letra não tem tempo; lista vazia quando não há letra |
+| `GET /tracks/{id}/audio` | O arquivo original. Aceita `Range` (206) e `HEAD`. 404 se o arquivo sumiu |
+| `GET /tracks/{id}/lyrics` | `{"verses":[{"ms":12340,"text":"..."}]}`. `ms` é -1 quando a letra não tem tempo; lista vazia quando não há letra |
 | `GET /albums/{id}/cover` | JPEG, até 2 MB. 404 sem capa |
 | `POST /tracks/{id}/plays` | Conta uma ouvida: depois da metade da música ou de 4 minutos |
 | `PUT` e `DELETE /tracks/{id}/like` | Curtir e descurtir |
@@ -51,3 +56,23 @@ IDs são inteiros positivos. `PUT`, `DELETE` e `POST` sem corpo indicado respond
 - Álbuns vêm por artista; faixas, por álbum e número. `year` e `number` 0 querem dizer desconhecido.
 - `path` é só para o computador. O app não mostra nem usa.
 - Mudanças feitas em outro aparelho aparecem quando o app busca a biblioteca de novo.
+
+## Áudio
+
+- `Range` aceita um intervalo por pedido. Intervalo fora do arquivo responde 416, com `Content-Range: bytes */TAMANHO`.
+- A resposta traz `ETag` e `Last-Modified`. Para continuar um download, mande o `ETag` em `If-Range`: se o arquivo
+  mudou, vem inteiro, com 200, em vez de um pedaço da versão nova.
+- Se a conexão cair antes de `Content-Length` bytes, o arquivo veio incompleto. Peça o resto com `Range`.
+
+## Outras respostas
+
+| Código | Quando |
+|---|---|
+| 400 | Corpo inválido |
+| 411 e 413 | Corpo sem `Content-Length`, ou maior que 1 MB |
+| 431 | Cabeçalho grande demais |
+| 502 | O servidor da biblioteca não respondeu |
+
+O servidor mantém até 96 conexões, 24 por endereço, e fecha as que passarem disso sem responder. Também fecha a
+conexão que demora 10 segundos para mandar o cabeçalho, 30 para mandar o corpo, que fica 1 minuto sem novo pedido ou 5 minutos
+sem receber o áudio que pediu. O app deve abrir outra e continuar.

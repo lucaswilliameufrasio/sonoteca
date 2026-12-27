@@ -79,10 +79,27 @@ sonoteca importar --remover-ausentes /mnt/hd/musicas
 | Esc | Fecha menu, janela ou tela cheia |
 | Dois cliques, clique direito | Toca a faixa; abre o menu dela |
 
+## No celular
+
+O computador pode servir a sua biblioteca para o app de celular da Sonoteca, que ainda está sendo feito e não foi publicado.
+Ninguém tem acesso até você parear o primeiro aparelho:
+
+```sh
+sonoteca celular "Celular da Lu"             # mostra o QR, o endereço e o token
+sonoteca celulares                           # quem tem acesso
+sonoteca celulares remover "Celular da Lu"   # tira o acesso
+sonoteca servidor                            # deixa ligado sem abrir a janela, até Ctrl+C
+```
+
+Com um celular pareado, ele também conecta enquanto a janela estiver aberta. O endereço é o da Tailscale, se houver,
+ou o da rede local; para usar outro, `--endereco 192.168.0.10`. Se o celular não conectar, libere a porta 8182 no firewall.
+As rotas estão em [docs/celular.md](docs/celular.md).
+
 ## Como é feito
 
 Player, servidor e importador são escritos em [Blood](https://blood-lang.org). O som sai pelo `mpv` e os
-dados ficam num PostgreSQL 19 que só o app usa. Banco e servidor atendem só em `127.0.0.1`.
+dados ficam num PostgreSQL 19 que só o app usa. Banco e servidor atendem só em `127.0.0.1`. Quem fala com o celular é
+outro programa, que confere o token e só aceita as rotas do app.
 
 O servidor nasceu também em Rust, com axum + sqlx e com axum + tokio-postgres, para comparar as linguagens
 num serviço de verdade. Um teste de contrato exige respostas idênticas das três versões. As rotas que vieram
@@ -101,6 +118,7 @@ com o player existem só em Blood.
 | `GET` e `PUT /albums/{id}/cover` | Capa do álbum |
 | `PUT` e `DELETE /tracks/{id}/like` | Curtir e descurtir |
 | `POST /playlists`, `PUT` e `DELETE /playlists/{id}` | Listas |
+| `GET /tracks/{id}/path` | Onde está o arquivo da faixa |
 | `DELETE /tracks/{id}` | Tira a faixa da biblioteca, sem tocar no arquivo |
 
 ### Desenvolver
@@ -117,6 +135,7 @@ demo/print.sh album escuro tela.png                   # captura uma tela sem abr
 ./build.sh comparacao                                 # compila também as versões em Rust
 bench/contract.sh                                     # as três versões respondem igual?
 bench/player.sh /tmp/demo                             # rotas do player e importador
+bench/celular.sh /tmp/demo                            # acesso do celular, de ponta a ponta
 bench/run.sh 5 5 && node bench/report.mjs > bench/RESULTADO.md
 ```
 
@@ -140,7 +159,9 @@ rotas com banco. Nelas, a vantagem inicial do Blood vinha do sqlx. Sem banco, o 
 
 ## Limites
 
-- Sem senha: use só no próprio computador.
+- O player não tem senha: qualquer programa do seu computador acessa a biblioteca.
+- O celular conecta por HTTP, sem TLS e só por IPv4. Na rede local, quem espiona a rede vê o token; pela Tailscale, o caminho é cifrado.
+- `sonoteca servidor` para quando você fecha o terminal ou desliga o computador. Se ele parar com a janela aberta, abra a janela de novo.
 - Ainda não responde às teclas de mídia do teclado, nem reordena fila e listas arrastando.
 - A letra vem só dos seus arquivos; o app não busca na internet.
 - O Blood é pre-alpha, e a criptografia dele não foi auditada.
