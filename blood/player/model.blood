@@ -134,6 +134,8 @@ pub struct State {
     playing: bool = false
     /// O `mpv` está com a faixa atual aberta.
     loaded: bool = false
+    /// Alguma faixa terminou desde a última troca pedida.
+    ended: bool = false
     pos_ms: i64 = 0
     /// Onde retomar assim que o arquivo abrir.
     resume_ms: i64 = 0

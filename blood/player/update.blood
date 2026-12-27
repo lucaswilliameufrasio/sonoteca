@@ -85,6 +85,7 @@ priv fn start(mut s: State, resume_ms: i64 = 0) {
     s.resume_ms = resume_ms
     s.waiting += 1
     s.loaded = true
+    s.ended = false
     s.playing = true
     mpv(mut s, load_line(p, "replace"))
     mpv(mut s, "{\"command\":[\"set_property\",\"pause\",false]}")
@@ -121,8 +122,12 @@ pub fn State.heard(mut s: State, line: str) {
         s.resume_ms = 0
         mpv(mut s, "{\"command\":[\"seek\",$sec,\"absolute\"]}")
     }
-    if event == "end-file" && v.text("reason") == "error" && s.waiting == 0 {
-        if s.current() is .Some(t) { s.toast = "Não consegui tocar ${s.tracks[t].title}. O arquivo ainda existe?" }
+    if event == "end-file" && s.waiting == 0 {
+        s.ended = true
+        if v.text("reason") == "error" {
+            if s.current() is .Some(t) { s.toast = "Não consegui tocar ${s.tracks[t].title}. O arquivo ainda existe?" }
+            if s.following() is .None { stop(mut s) }
+        }
     }
     if event != "property-change" || s.waiting > 0 { return }
     let name = v.text("name")
@@ -133,7 +138,8 @@ pub fn State.heard(mut s: State, line: str) {
         new_current(mut s)
         append_next(mut s)
     }
-    if name == "idle-active" && v.flag("data") && s.loaded { stop(mut s) }
+    // Recém-aberto, o mpv avisa que está parado, às vezes já depois de aceitar a faixa: só vale se alguma terminou.
+    if name == "idle-active" && v.flag("data") && s.loaded && s.ended { stop(mut s) }
 }
 
 priv fn std.json.Value.text(v: std.json.Value, key: str) -> str {
