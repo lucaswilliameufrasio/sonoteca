@@ -11,7 +11,9 @@ Estado em 2026-12-26: tudo aqui funciona no servidor e é conferido por `bench/c
   revogado, a resposta é 401 sem corpo.
 - Quem atende os celulares é um programa separado (`blood/celular`), na porta 8182. A API do player e o banco
   continuam só em `127.0.0.1`, nas portas 8180 e 8181. Com `SONOTECA_PORT`, a porta do celular é essa mais 2.
-- A porta 8182 só abre quando existe celular pareado, e fecha quando o último é removido.
+- A porta 8182 só abre quando existe celular pareado. Depois de aberta, fica assim até o servidor desligar:
+  removido o último celular, ela segue respondendo 401. Se o servidor ligar sem nenhum celular pareado, a porta
+  fica fechada, e para o celular removido isso é igual a um computador desligado.
 - `sonoteca celular` cria um token próprio para cada celular e mostra o QR:
 
   `sonoteca://parear?url=http%3A%2F%2F192.168.0.10%3A8182&token=TOKEN&nome=PC-da-sala`

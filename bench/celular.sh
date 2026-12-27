@@ -156,7 +156,7 @@ is "dois celulares na lista" "$("$app" celulares | cut -d, -f1 | paste -sd,)" "C
 "$app" celulares remover Celular da Lu >/dev/null
 is "token revogado para na hora; o outro continua" "$(mycode $u/library)$(code -H "Authorization: Bearer $other" $u/library)" 401200
 "$app" celulares remover Tablet >/dev/null; sleep 1.5
-is "sem nenhum celular, a porta fecha" "$(open)" 0
+is "removido o último, a porta segue aberta e responde 401" "$(open)$(mycode $u/library)$(code -H "Authorization: Bearer $other" $u/library)" 1401401
 is "nenhum token nos registros" "$(cat "$SONOTECA_DATA"/*.log "$work/servidor.txt" | grep -cF -e "$token" -e "$other")" 0
 
 echo "- desligar"
