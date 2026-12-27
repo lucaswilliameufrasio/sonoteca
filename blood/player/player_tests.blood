@@ -149,3 +149,47 @@ test "milhares com ponto" {
     assert thousands(48_043) == "48.043"
     assert thousands(1_000_007) == "1.000.007"
 }
+
+test "adicionar pastas junta as repetidas" {
+    let s = sample()
+    s.add_sources(["/m/rock", "/m/rock/ao vivo", "/m/rock 2"])
+    assert s.sources == ["/m/rock", "/m/rock 2"]
+    assert s.importing
+    s.add_sources(["/m"])
+    assert s.sources == ["/m"]
+    // Pedido no meio de uma leitura fica para depois dela.
+    assert s.again
+    s.imported("3 músicas atualizadas")
+    assert s.importing && !s.again
+    s.add_sources(["/m/a.mp3"])
+    assert s.sources == ["/m"]
+}
+
+test "sem pastas, atualizar abre a escolha" {
+    let s = sample()
+    s.scan(true)
+    assert !s.importing && s.dialog is .None
+    s.update(.Import)
+    assert !s.importing && s.dialog is .Some(_)
+}
+
+test "retirar pasta no meio da leitura interrompe e depois limpa" {
+    let s = sample()
+    s.add_sources(["/errada/", "/certa"])
+    assert s.sources == ["/errada", "/certa"]
+    s.update(.Open(.DropSource { at: 0 }))
+    s.update(.Confirm)
+    assert s.sources == ["/certa"]
+    assert s.todo[s.todo.len() - 1] is .StopImport
+    s.imported("")
+    assert !s.importing
+    s.tracks[0].path = "/errada/a.mp3"
+    s.tracks[1].path = "/certa/b.mp3"
+    s.sweep()
+    assert s.importing && !s.reading
+    assert s.todo[s.todo.len() - 1] is .DropTracks { .. }
+    s.imported("1 música fora da biblioteca")
+    s.tracks[0].path = "/certa/a.mp3"
+    s.sweep()
+    assert s.reading && s.gone.len() == 0
+}

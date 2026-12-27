@@ -68,7 +68,7 @@ pub enum Library { Waiting, Ready, Offline }
 pub struct Menu { track: i64, item: u64, x: f32, y: f32 }
 
 @derive(Copy, Eq)
-pub enum Ask { NewList { track: i64 }, Rename { list: i64 }, Delete { list: i64 } }
+pub enum Ask { NewList { track: i64 }, Rename { list: i64 }, Delete { list: i64 }, Sources, DropSource { at: u64 } }
 
 pub struct Dialog { ask: Ask, text: str }
 
@@ -79,6 +79,10 @@ pub struct Cover { small: ui.ImageId = ui.ImageId.none(), big: ui.ImageId = ui.I
 pub enum Do {
     Load
     Import
+    /// Abre o seletor de arquivos do sistema.
+    Pick { files: bool }
+    DropTracks { ids: Vec<i64> }
+    StopImport
     Played { id: i64 }
     Like { id: i64, on: bool }
     SaveList { id: i64, name: str, tracks: Vec<i64> }
@@ -94,7 +98,7 @@ pub enum Msg {
     Toggle, Next, Prev, PlayItem(u64), PlayAll, ShuffleAll, PlayAlbum(i64), PlayTile(Tile), Jump(u64), Unqueue(u64)
     Shuffle, Repeat, Like(i64), Drag(f32), Seek(f32), SeekMs(i64), Volume(f32), Mute
     Side(bool), Full(bool), Theme, OpenMenu(Menu), PlayNext(i64), Enqueue(i64), AddTo { list: i64, track: i64 }, TakeOut { list: i64, item: u64 }
-    Open(Ask), DialogText(str), Confirm, Close, Sorted(Sort), Import, Retry, Tick, Wake, Heard, Hush, Dismiss, SearchKey
+    Open(Ask), DialogText(str), Confirm, Close, Sorted(Sort), Import, Pick(bool), Retry, Tick, Wake, Heard, Hush, Dismiss, SearchKey
 }
 
 pub struct State {
@@ -153,8 +157,15 @@ pub struct State {
     importing: bool = false
     /// A leitura foi pedida pelo app ao abrir: só avisa se algo mudou.
     quiet: bool = false
-    /// Pasta das músicas, mostrada quando a biblioteca está vazia.
-    folder: str = ""
+    /// Chegou outro pedido de leitura no meio de uma.
+    again: bool = false
+    /// O importador está rodando.
+    reading: bool = false
+    picking: bool = false
+    /// Pastas retiradas cujas músicas ainda estão na biblioteca.
+    gone: Vec<str> = []
+    /// Pastas e músicas avulsas que formam a biblioteca.
+    sources: Vec<str> = []
     hour: u64 = 20
     now_ms: i64 = 0
 

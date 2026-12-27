@@ -1,15 +1,14 @@
 #!/bin/sh
 # Abre a Sonoteca. Sobe o banco e o servidor se estiverem parados.
 #   ./sonoteca                abre o player
-#   ./sonoteca importar ...   lê a pasta de músicas (aceita --remover-ausentes)
+#   ./sonoteca CAMINHO...     abre e adiciona pastas ou músicas à biblioteca
+#   ./sonoteca importar ...   lê pastas ou músicas sem abrir (aceita --remover-ausentes)
 #   ./sonoteca parar          desliga banco e servidor; os dados ficam guardados
 #   ./sonoteca atalho         põe a Sonoteca no menu de aplicativos
-# SONOTECA_FOLDER escolhe a pasta de músicas. Sem ela, vale a pasta Músicas do sistema.
 set -eu
 here=$(dirname "$(readlink -f "$0")")
 port=${SONOTECA_PORT:-8180}
 export SONOTECA_URL="http://127.0.0.1:$port" SONOTECA_ASSETS="$here/assets"
-export SONOTECA_FOLDER="${SONOTECA_FOLDER:-$(xdg-user-dir MUSIC 2>/dev/null || echo "$HOME/Music")}"
 
 die() {
   echo "sonoteca: $1" >&2
@@ -46,13 +45,22 @@ migrate() {
   done || die "Uma migração falhou; nada foi alterado por ela."
 }
 
-case ${1:-abrir} in
-  abrir)
-    command -v mpv >/dev/null || die "Instale o mpv para tocar música."
-    command -v ffprobe >/dev/null || die "Instale o ffmpeg para ler as músicas."
-    start
-    LD_LIBRARY_PATH="$here/out/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" exec "$here/out/player" ;;
-  importar) shift; start; exec "$here/out/importer" "$@" "$SONOTECA_FOLDER" ;;
+open_player() {
+  command -v mpv >/dev/null || die "Instale o mpv para tocar música."
+  command -v ffprobe >/dev/null || die "Instale o ffmpeg para ler as músicas."
+  # O player guarda os caminhos, então eles precisam ser completos.
+  n=$#
+  while [ "$n" -gt 0 ]; do
+    path=$(realpath -e -- "$1" 2>/dev/null) || die "Não achei $1"
+    shift; set -- "$@" "$path"; n=$((n - 1))
+  done
+  start
+  LD_LIBRARY_PATH="$here/out/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" exec "$here/out/player" "$@"
+}
+
+case ${1:-} in
+  "") open_player ;;
+  importar) shift; start; exec "$here/out/importer" "$@" ;;
   parar) compose stop ;;
   atalho)
     apps=${XDG_DATA_HOME:-$HOME/.local/share}
@@ -61,5 +69,6 @@ case ${1:-abrir} in
     printf '[Desktop Entry]\nType=Application\nName=Sonoteca\nComment=Suas músicas\nExec="%s"\nIcon=sonoteca\nCategories=AudioVideo;Audio;Player;\nStartupWMClass=sonoteca\n' \
       "$here/sonoteca" > "$apps/applications/sonoteca.desktop"
     echo "Pronto: a Sonoteca está no menu de aplicativos." ;;
-  *) sed -n '2,7s/^# \{0,1\}//p' "$0"; exit 2 ;;
+  *) [ -e "$1" ] || { sed -n '2,8s/^# \{0,1\}//p' "$0"; exit 2; }
+     open_player "$@" ;;
 esac

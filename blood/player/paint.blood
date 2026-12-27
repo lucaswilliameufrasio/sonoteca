@@ -79,7 +79,7 @@ pub fn spoken(key: str, icon: str) -> str {
         "tema" => "Trocar o tema", "renomear" => "Renomear a lista", "apagar" => "Apagar a lista", "misturar" => "Tocar em ordem aleatória",
         "curtir" => if icon == player.icon.HEART_FULL { "Descurtir" } else { "Curtir" }, "aleatorio" => "Aleatório", "anterior" => "Anterior",
         "tocar" => if icon == player.icon.PAUSE_FULL { "Pausar" } else { "Tocar" }, "proxima" => "Próxima", "repetir" => "Repetir",
-        "letra" => "Letra", "abrir" => "Tocando agora", "mudo" => "Som", "tirar" => "Tirar da fila", _ => key.clone(),
+        "letra" => "Letra", "abrir" => "Tocando agora", "mudo" => "Som", "tirar" => "Tirar da fila", "retirar" => "Retirar da biblioteca", _ => key.clone(),
     }
 }
 

@@ -1,9 +1,10 @@
 /// Importador: percorre uma pasta, lê as etiquetas com o `ffprobe` e envia cada faixa ao backend.
 ///
-/// Uso: `importer [--remover-ausentes] PASTA`. O backend fica em `SONOTECA_URL` (padrão
+/// Uso: `importer [--remover-ausentes] CAMINHO...`, com pastas ou músicas avulsas. O backend fica em `SONOTECA_URL` (padrão
 /// `http://127.0.0.1:8180`). Rodar de novo lê só o que é novo ou mudou no disco. Com
 /// `--remover-ausentes`, tira da biblioteca as faixas da pasta cujo arquivo sumiu, junto com o
-/// histórico delas. Os arquivos nunca são tocados.
+/// histórico delas. Caminho que não abre, como um HD desligado, é pulado e não perde nada. Os
+/// arquivos nunca são tocados.
 namespace importer
 
 priv const AUDIO: [str; 10] = ["flac", "mp3", "opus", "ogg", "m4a", "aac", "wav", "wv", "ape", "aiff"]
@@ -142,15 +143,48 @@ priv fn send_cover(url: str, track_id: i64, sources: Vec<str>) -> bool needs { h
     false
 }
 
-/// Se `path` está dentro de `root`.
+/// Se `path` é `root` ou está dentro dela.
 pub fn inside(root: str, path: str) -> bool {
+    if path == root { return true }
     let base = if root.ends_with("/") { root.clone() } else { "$root/" }
     path.starts_with(base)
 }
 
-priv fn import(url: str, root: str, remove_missing: bool) -> u8 needs { std.sys.Host, http.Client } fails { http.ClientError, std.sys.IoError } {
+/// O que foi achado num dos caminhos pedidos. `whole` diz se deu para ver tudo.
+struct Found { root: str, files: Vec<str>, whole: bool }
+
+/// Imagem de capa ao lado de uma música avulsa.
+priv fn cover_beside(path: str) -> Option<str> needs { std.sys.Fs } {
+    let folder = std.path.parent(path) ?? "."
+    for name in ["cover.jpg", "folder.jpg", "Cover.jpg", "Folder.jpg", "cover.png", "folder.png", "capa.jpg"] {
+        if (try std.sys.Fs.stat("$folder/$name")) is .Ok(_) { return .Some("$folder/$name") }
+    }
+    .None
+}
+
+/// Lista os arquivos de uma pasta, ou a própria música. Falha se o caminho não abre.
+priv fn look(root: str) -> Found needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if is_audio(root) && std.sys.Fs.stat(root)?.kind is .File {
+        let files: Vec<str> = [root.clone()]
+        if cover_beside(root) is .Some(image) { files.push(image) }
+        return Found { root: root.clone(), files, whole: true }
+    }
     let report = std.fs_ops.walk_dir_report(root)?
     for dir in report.skipped { std.sys.Stdio.eprintln("não consegui abrir a pasta: $dir") }
+    Found { root: root.clone(), files: [e.path.clone() for e in report.entries if !e.is_dir], whole: report.skipped.len() == 0 }
+}
+
+priv fn import(url: str, roots: Vec<str>, remove_missing: bool) -> u8 needs { std.sys.Host, http.Client } fails { http.ClientError, std.sys.IoError } {
+    let found: Vec<Found> = []
+    let closed: u64 = 0
+    for root in roots {
+        let one = look(root) catch { e => {
+            std.sys.Stdio.eprintln("não consegui abrir $root")
+            closed += 1
+            continue
+        } }
+        found.push(move one)
+    }
     let library = call(http.ClientRequest.get("$url/library").with_max_response_bytes(268_435_456))?.json<Library>()?
     let known: Map<str, u64> = Map.new<str, u64>()
     for i in 0..library.tracks.len() { known.insert(library.tracks[i].path.clone(), i) }
@@ -162,19 +196,19 @@ priv fn import(url: str, root: str, remove_missing: bool) -> u8 needs { std.sys.
     let present: Map<str, bool> = Map.new<str, bool>()
     let folder_cover: Map<str, str> = Map.new<str, str>()
     let unchanged: u64 = 0
-    for e in report.entries {
-        if e.is_dir { continue }
-        if is_cover(e.path) { folder_cover.insert(std.path.parent(e.path) ?? "", e.path.clone()) }
-        if !is_audio(e.path) { continue }
-        present.insert(e.path.clone(), true)
-        let modified = std.sys.Fs.stat(e.path)?.modified.ns / 1_000_000
-        if known.get_cloned(e.path) is .Some(i) && library.tracks[i].modified_ms == modified {
+    for f in found { for path in f.files {
+        if is_cover(path) { folder_cover.insert(std.path.parent(path) ?? "", path.clone()) }
+        // A mesma música pode vir da pasta e avulsa.
+        if !is_audio(path) || present.contains(path) { continue }
+        present.insert(path.clone(), true)
+        let modified = std.sys.Fs.stat(path)?.modified.ns / 1_000_000
+        if known.get_cloned(path) is .Some(i) && library.tracks[i].modified_ms == modified {
             unchanged += 1
             continue
         }
-        files.push(e.path.clone())
+        files.push(path.clone())
         times.push(modified)
-    }
+    } }
 
     let saved: u64 = 0
     let failed: u64 = 0
@@ -214,21 +248,23 @@ priv fn import(url: str, root: str, remove_missing: bool) -> u8 needs { std.sys.
         at = end
     }
 
-    let missing: Vec<i64> = []
-    for t in library.tracks {
-        if inside(root, t.path) && !present.contains(t.path) { missing.push(t.id) }
-    }
-    // Pasta que não abriu ou veio sem nenhuma música pode ser disco desmontado: não remove nada.
-    let safe = report.skipped.len() == 0 && present.len() > 0
+    let missing: Map<i64, bool> = Map.new<i64, bool>()
     let removed: u64 = 0
-    if remove_missing && safe {
-        for id in missing {
-            let _ = call(http.ClientRequest.delete("$url/tracks/$id"))?
+    for f in found {
+        // Pasta que não abriu inteira ou veio sem nenhuma música pode ser disco desmontado: não remove nada.
+        let any = false
+        for path in f.files { if is_audio(path) { any = true } }
+        for t in library.tracks {
+            if !inside(f.root, t.path) || present.contains(t.path) || missing.contains(t.id) { continue }
+            missing.insert(t.id, true)
+            if !remove_missing || !f.whole || !any { continue }
+            let _ = call(http.ClientRequest.delete("$url/tracks/${t.id}"))?
             removed += 1
         }
     }
-    std.sys.Stdio.write_out("$saved faixas lidas, $unchanged sem mudança, $failed com problema, ${missing.len()} sem arquivo, $removed removidas\n")?
-    if failed == 0 { 0 } else { 1 }
+    let away = if closed > 0 { ", $closed sem acesso" } else { "" }
+    std.sys.Stdio.write_out("$saved faixas lidas, $unchanged sem mudança, $failed com problema, ${missing.len()} sem arquivo, $removed removidas$away\n")?
+    if failed == 0 && closed == 0 { 0 } else { 1 }
 }
 
 pub fn main() -> u8 fails { std.sys.IoError } {
@@ -236,12 +272,19 @@ pub fn main() -> u8 fails { std.sys.IoError } {
     provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         let first = std.sys.Env.arg(0) ?? ""
         let remove_missing = first == "--remover-ausentes"
-        let .Some(root) = std.sys.Env.arg(if remove_missing { 1 } else { 0 }) else {
-            std.sys.Stdio.eprintln("uso: importer [--remover-ausentes] PASTA")
+        let here = std.sys.Env.var("PWD") ?? ""
+        let roots: Vec<str> = []
+        let i: u64 = if remove_missing { 1 } else { 0 }
+        while std.sys.Env.arg(i) is .Some(path) {
+            roots.push(std.path.join(here, path))
+            i += 1
+        }
+        if roots.len() == 0 {
+            std.sys.Stdio.eprintln("uso: importer [--remover-ausentes] CAMINHO...")
             return 2
         }
         let url = std.sys.Env.var("SONOTECA_URL") ?? "http://127.0.0.1:8180"
-        try { import(url, std.path.join(std.sys.Env.var("PWD") ?? "", root), remove_missing)? } catch {
+        try { import(url, roots, remove_missing)? } catch {
             std.sys.IoError { kind, path, .. } => {
                 std.sys.Stdio.eprintln("erro ao ler $path: $kind")
                 1

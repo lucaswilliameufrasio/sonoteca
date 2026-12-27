@@ -1,6 +1,6 @@
 # Sonoteca
 
-Player de música para a sua coleção de arquivos, no Linux. Você aponta uma pasta e ele cuida de capas,
+Player de música para a sua coleção de arquivos, no Linux. Você adiciona pastas ou músicas de qualquer lugar e ele cuida de capas,
 fila, listas, curtidas, letras e histórico, tudo no seu computador.
 
 ![Início, com atalhos, álbuns recentes e a fila ao lado](docs/telas/inicio.png)
@@ -36,18 +36,22 @@ Precisa de Linux com Wayland ou X11, placa com Vulkan, Docker, `mpv` e `ffmpeg`.
 
 ```sh
 ./build.sh           # compila o player, o servidor e o importador
-./sonoteca           # liga o servidor, lê a pasta de músicas e abre
+./sonoteca           # liga o servidor e abre o player
 ./sonoteca atalho    # põe no menu de aplicativos
 ./sonoteca parar     # desliga o servidor; os dados ficam guardados
 ```
 
-A pasta é a Músicas do sistema. Para usar outra: `SONOTECA_FOLDER=/mnt/musicas ./sonoteca`.
+No botão **Adicionar**, escolha pastas inteiras ou músicas avulsas. Elas podem estar em qualquer lugar, os
+arquivos não são copiados nem movidos, e a mesma janela retira o que você não quer mais. Pelo terminal:
+`./sonoteca ~/Downloads/disco /mnt/hd/musicas`.
+
+![Janela com as pastas e músicas que formam a biblioteca](docs/telas/pastas.png)
 
 A cada abertura o app procura arquivos novos ou alterados. Música apagada do disco continua na lista, porque
 a pasta pode estar num HD desconectado; para tirar essas faixas, com o histórico delas:
 
 ```sh
-./sonoteca importar --remover-ausentes
+./sonoteca importar --remover-ausentes /mnt/hd/musicas
 ```
 
 - **Capa**: a que está dentro do arquivo, ou `cover.jpg` e parecidos na pasta.

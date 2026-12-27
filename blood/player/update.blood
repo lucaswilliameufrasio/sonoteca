@@ -275,6 +275,96 @@ priv fn save_list(mut s: State, p: u64) {
     s.todo.push(Do.SaveList { id: s.playlists[p].id, name: s.playlists[p].name.clone(), tracks: s.playlists[p].tracks.clone() })
 }
 
+// ---------------------------------------------------------------- pastas
+
+/// Se `path` é `root` ou está dentro dela.
+pub fn inside(root: str, path: str) -> bool {
+    path == root || path.starts_with(if root.ends_with("/") { root.clone() } else { "$root/" })
+}
+
+/// Procura o que mudou nas pastas. `quiet` é a leitura que o app faz sozinho ao abrir.
+pub fn State.scan(mut s: State, quiet: bool) {
+    if s.sources.len() == 0 {
+        if !quiet { s.dialog = .Some(Dialog { ask: .Sources, text: "" }) }
+        return
+    }
+    if s.importing { s.again = true; return }
+    s.importing = true
+    s.reading = true
+    s.quiet = quiet
+    s.todo.push(Do.Import)
+}
+
+pub fn State.add_sources(mut s: State, paths: Vec<str>) {
+    let added: u64 = 0
+    for given in paths {
+        // O seletor do KDE devolve a pasta com barra no fim.
+        let path = if given.len > 1 && given.ends_with("/") { given[0..given.len - 1].clone() } else { given.clone() }
+        let have = false
+        for old in s.sources { if inside(old, path) { have = true } }
+        if have || path == "" { continue }
+        // A pasta nova pode conter outras já adicionadas.
+        s.sources = [old.clone() for old in s.sources if !inside(path, old)]
+        s.sources.push(path.clone())
+        added += 1
+    }
+    if added == 0 { if paths.len() > 0 { s.toast = "Isso já está na sua biblioteca" }; return }
+    s.dialog = .None
+    s.todo.push(Do.Remember)
+    s.scan(false)
+}
+
+/// Tira a pasta da biblioteca. No meio de uma leitura, interrompe e tira quando ela parar.
+priv fn drop_source(mut s: State, at: u64) {
+    if at >= s.sources.len() { return }
+    s.gone.push(s.sources[at].clone())
+    let _ = try s.sources.remove(at)
+    s.todo.push(Do.Remember)
+    if !s.importing { s.sweep(); return }
+    s.again = true
+    if s.reading { s.todo.push(Do.StopImport) }
+}
+
+/// Tira as músicas que só vinham das pastas retiradas.
+pub fn State.sweep(mut s: State) {
+    let ids: Vec<i64> = []
+    for t in s.tracks {
+        let out = false
+        for g in s.gone { if inside(g, t.path) { out = true } }
+        for other in s.sources { if inside(other, t.path) { out = false } }
+        if out { ids.push(t.id) }
+    }
+    // `gone` só esvazia quando não sobra nada: a leitura interrompida ainda pode gravar uma última música.
+    if ids.len() == 0 { s.gone = []; s.scan_again(); return }
+    s.importing = true
+    s.quiet = false
+    s.todo.push(Do.DropTracks { ids })
+}
+
+priv fn State.scan_again(mut s: State) {
+    if !s.again { return }
+    s.again = false
+    if s.sources.len() > 0 { s.scan(false) }
+}
+
+/// Fim de uma leitura ou de uma retirada. Texto vazio quer dizer que a leitura foi interrompida.
+pub fn State.imported(mut s: State, text: str) {
+    let dropped = !s.reading
+    s.importing = false
+    s.reading = false
+    // O que já tinha entrado da pasta retirada sai depois que a biblioteca carregar.
+    if s.gone.len() > 0 {
+        if dropped { s.toast = text.clone() }
+        if dropped && text.starts_with("Não") { s.gone = [] }
+        s.todo.push(Do.Load)
+        return
+    }
+    let same = text == UP_TO_DATE
+    if text == "" { s.again = true } else if !(same && s.quiet) { s.toast = text.clone() }
+    if !same { s.todo.push(Do.Load) }
+    s.scan_again()
+}
+
 priv fn confirm(mut s: State) {
     let .Some(d) = std.mem.replace(mut s.dialog, .None) else { return }
     let name = std.text.trim(d.text)
@@ -295,6 +385,8 @@ priv fn confirm(mut s: State) {
             if s.page == Page.List(list) { s.page = .Home; s.scroll = 0.0 }
             s.refresh()
         },
+        .Sources => {},
+        .DropSource { at } => drop_source(mut s, at),
     }
 }
 
@@ -418,7 +510,8 @@ pub fn State.update(mut s: State, move msg: Msg) {
             if s.dialog is .Some(_) { s.dialog = .None } else { s.full = false }
         },
         .Sorted(o) => { s.sort = o; s.refresh() },
-        .Import => if !s.importing { s.importing = true; s.todo.push(Do.Import) },
+        .Import => if !s.importing { s.scan(false) },
+        .Pick(files) => if !s.picking { s.picking = true; s.todo.push(Do.Pick { files }) },
         .Retry => { s.library = .Waiting; s.todo.push(Do.Load) },
         .Hush => s.toast = "",
         .Dismiss => {},

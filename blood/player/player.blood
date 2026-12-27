@@ -2,7 +2,7 @@
 namespace player
 
 @derive(std.Json)
-struct Settings { dark: bool = true, volume: i64 = 80, shuffle: bool = false, repeat: i64 = 0, queue: Vec<i64> = [], base: Vec<i64> = [], at: u64 = 0, pos_ms: i64 = 0 }
+struct Settings { dark: bool = true, volume: i64 = 80, shuffle: bool = false, repeat: i64 = 0, queue: Vec<i64> = [], base: Vec<i64> = [], at: u64 = 0, pos_ms: i64 = 0, sources: Vec<str> = [] }
 
 priv fn settings_path() -> str needs { std.sys.Env } {
     let base = std.sys.Env.var("XDG_CONFIG_HOME") ?? "${std.sys.Env.var("HOME") ?? "/tmp"}/.config"
@@ -18,12 +18,13 @@ priv fn restore(mut s: State) needs { std.sys.Env, std.sys.Fs } {
     s.repeat = if c.repeat == 1 { .All } else if c.repeat == 2 { .One } else { .Off }
     s.at = c.at
     s.pos_ms = c.pos_ms
+    s.sources = move c.sources
     s.base = move c.base
     s.queue = move c.queue
 }
 
 priv fn remember(s: State) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
-    let c = Settings { dark: s.dark, volume: s.volume, shuffle: s.shuffle, repeat: match s.repeat { .Off => 0, .All => 1, .One => 2 }, queue: s.queue.clone(), base: s.base.clone(), at: s.at, pos_ms: s.pos_ms }
+    let c = Settings { dark: s.dark, volume: s.volume, shuffle: s.shuffle, repeat: match s.repeat { .Off => 0, .All => 1, .One => 2 }, queue: s.queue.clone(), base: s.base.clone(), at: s.at, pos_ms: s.pos_ms, sources: s.sources.clone() }
     let path = settings_path()
     try {
         std.sys.Fs.make_dir_all(std.path.parent(path) ?? "")?
@@ -105,7 +106,16 @@ priv fn perform(mut s: State, jobs: std.sync.Channel<Job>, writes: std.sync.Chan
     for d in std.mem.replace(mut s.todo, []) {
         match d {
             .Load => { let _ = jobs.send(Job.Load) },
-            .Import => { let _ = jobs.send(Job.Import { folder: s.folder.clone() }) },
+            .Import => { let _ = jobs.send(Job.Import { sources: s.sources.clone() }) },
+            .Pick { files } => {
+                // Começa perto da última coisa adicionada.
+                let home = std.sys.Env.var("HOME") ?? "/"
+                let start = if s.sources.len() > 0 { std.path.parent(s.sources[s.sources.len() - 1]) ?? home } else { home }
+                let kde = std.text.contains(std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? "", "KDE")
+                let _ = jobs.send(Job.Pick { files, kde, start })
+            },
+            .StopImport => { let _ = writes.send(Job.StopImport) },
+            .DropTracks { ids } => { let _ = writes.send(Job.DropTracks { ids: ids.clone() }) },
             .Wave { id, path } => { let _ = jobs.send(Job.Wave { id, path: path.clone() }) },
             .Lyrics { id, path } => { let _ = jobs.send(Job.Lyrics { id, path: path.clone() }) },
             .Played { id } => { let _ = writes.send(Job.Send { method: .Post, path: "/tracks/$id/plays", body: "", what: "que você ouviu a música", like: 0, reload: false }) },
@@ -148,6 +158,7 @@ priv fn scene(mut s: State, name: str) {
     if name == "menu" { s.update(.Go(.Album(id))); s.update(.OpenMenu(Menu { track: s.queue[2], item: 2, x: 900.0, y: 420.0 })) }
     if name == "dialogo" { s.update(.Open(.NewList { track: 0 })) }
     if name == "tocando" { s.lyrics_side = true; s.update(.Full(true)) }
+    if name == "pastas" { s.sources = ["/home/voce/Músicas", "/mnt/hd/Discos/Ao vivo", "/home/voce/Downloads/demo.flac"]; s.update(.Open(.Sources)) }
     if name == "vazia" { s.load(LibraryData { albums: [], tracks: [], playlists: [] }) }
     if name == "fora" { s.library = .Offline }
 }
@@ -162,8 +173,12 @@ pub fn main() -> u8 fails { std.sys.IoError } {
         let runtime = std.sys.Env.var("XDG_RUNTIME_DIR") ?? "/tmp"
         let socket = "$runtime/sonoteca-${std.sys.Process.pid()}.sock"
 
-        let s = State { folder: std.sys.Env.var("SONOTECA_FOLDER") ?? "~/Músicas" }
+        let s = State {}
         restore(mut s)
+        // `./sonoteca CAMINHO...` adiciona o que veio na linha de comando.
+        let given: Vec<str> = []
+        while std.sys.Env.arg(given.len()) is .Some(path) { given.push(path) }
+        s.add_sources(given)
         if std.sys.Env.var("SONOTECA_THEME") is .Some(t) { s.dark = t != "claro" }
         s.seed = std.sys.Clock.now() | 1
         s.todo.push(Do.Load)
@@ -248,8 +263,9 @@ pub fn main() -> u8 fails { std.sys.IoError } {
                             asked.clear()
                             for k in s.covers.keys() { asked.insert(k, true) }
                             s.details()
+                            if s.gone.len() > 0 && !s.importing { s.sweep() }
                             // Ao abrir, procura o que mudou na pasta de músicas.
-                            if !ready && shot is .None { s.quiet = true; s.importing = true; s.todo.push(Do.Import) }
+                            if !ready && shot is .None && !s.importing { s.scan(true) }
                             ready = true
                         },
                         .Offline => if s.tracks.len() == 0 { s.library = .Offline } else {
@@ -274,14 +290,14 @@ pub fn main() -> u8 fails { std.sys.IoError } {
                         .NoCover { .. } => pending -= 1,
                         .Wave { id, peaks } => if id == s.wave_of { s.wave = move peaks },
                         .Lyrics { id, verses } => if id == s.verses_of { s.verses = move verses },
-                        .Imported { text } => {
-                            s.importing = false
-                            let same = text == UP_TO_DATE
-                            if !(same && s.quiet) { s.toast = move text }
-                            if !same { s.todo.push(Do.Load) }
-                            s.quiet = false
+                        .Imported { text } => s.imported(text),
+                        .Picked { paths, problem } => {
+                            s.picking = false
+                            if problem != "" { s.toast = move problem }
+                            s.add_sources(paths)
                         },
                         .Saved => s.todo.push(Do.Load),
+                        .Stopped => {},
                         .NotSaved { what, like } => {
                             s.toast = "Não consegui salvar $what. O servidor está ligado?"
                             if s.by_id.get_cloned(like) is .Some(t) { s.tracks[t].liked = !s.tracks[t].liked; s.refresh() }
@@ -323,7 +339,7 @@ pub fn main() -> u8 fails { std.sys.IoError } {
             writes.close()
             std.tasks.Task.join_ok<()>(move writer)
             let _ = try std.sys.Fs.remove(socket)
-            // Uma importação em andamento pode levar minutos: ela termina sozinha, sem segurar o app.
+            // Uma importação em andamento pode levar minutos: ela para junto, e a próxima abertura continua.
             std.sys.Process.exit(code)
             shut(move link)
             for t in move tasks { std.tasks.Task.join_ok<()>(move t) }

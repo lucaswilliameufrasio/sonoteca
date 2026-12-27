@@ -42,5 +42,6 @@ test "capa solta na pasta" {
 
 test "faixa de outra pasta não conta como ausente" {
     assert inside("/m/rock", "/m/rock/a.mp3")
+    assert inside("/m/a.mp3", "/m/a.mp3")
     assert !inside("/m/rock", "/m/rock 2/a.mp3")
 }

@@ -267,23 +267,55 @@ priv fn dialog(mut v: ui.View<Msg>, s: State, p: Paint, d: Dialog) {
         .NewList { .. } => ("Nova lista", "Criar"),
         .Rename { .. } => ("Renomear lista", "Salvar"),
         .Delete { list } => ("Apagar a lista ${s.tile_name(.List(list))}?", "Apagar"),
+        .Sources => ("Suas pastas e músicas", "Pronto"),
+        .DropSource { at } => ("Retirar ${if at < s.sources.len() { std.path.file_name(s.sources[at]) ?? "" } else { "" }}?", "Retirar"),
     }
     v.col("dialogo-fundo", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: veil }) { mut v =>
         v.key(.Escape, ui.Mods {}, .Close)
         v.key(.Enter, ui.Mods {}, .Confirm)
-        v.col("dialogo", ui.Box { w: .Fixed(400.0), h: .Hug, gap: 16.0, style: card, pad: ui.Insets.all(24.0) }) { mut v =>
+        v.col("dialogo", ui.Box { w: .Fixed(if d.ask is .Sources { 520.0 } else { 400.0 }), h: .Hug, gap: 16.0, style: card, pad: ui.Insets.all(24.0) }) { mut v =>
             say(mut v, "t", title, 20.0, F800, p.text, 352.0)
-            if d.ask is .Delete { .. } { say(mut v, "d", "As músicas continuam na biblioteca.", 14.0, F500, p.muted) } else {
+            if d.ask is .Sources { sources(mut v, s, p) } else if d.ask is .DropSource { .. } {
+                say(mut v, "d", "Saem também as curtidas e a contagem delas.", 14.0, F500, p.muted)
+                say(mut v, "e", "Os arquivos continuam no computador.", 14.0, F500, p.muted)
+            } else if d.ask is .Delete { .. } { say(mut v, "d", "As músicas continuam na biblioteca.", 14.0, F500, p.muted) } else {
                 v.row("caixa", ui.Box { w: .Fill, h: .Fixed(42.0), align: .Center, style: box, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
                     v.field("nome", "Nome da lista", d.text, ui.FieldSpec { w: .Fill, h: .Fixed(38.0), style: field }, |move t| Msg.DialogText(move t))
                 }
             }
             v.row("b", ui.Box { w: .Fill, justify: .End, gap: 10.0 }) { mut v =>
-                pill(mut v, "nao", "Cancelar", p.faint, p.text, Msg.Close)
+                if d.ask is .Sources {
+                    pill(mut v, "pasta", "Adicionar pasta", p.faint, p.text, Msg.Pick(false))
+                    pill(mut v, "musicas", "Adicionar músicas", p.faint, p.text, Msg.Pick(true))
+                } else { pill(mut v, "nao", "Cancelar", p.faint, p.text, Msg.Close) }
                 pill(mut v, "sim", action, p.accent, p.on, Msg.Confirm)
             }
         }
         v.on_click(Msg.Wake)
+    }
+}
+
+/// O que forma a biblioteca, com um botão para retirar cada item.
+priv fn sources(mut v: ui.View<Msg>, s: State, p: Paint) {
+    if s.sources.len() == 0 {
+        say(mut v, "d", "Nada adicionado. Os arquivos ficam onde estão, nada é copiado.", 14.0, F500, p.muted)
+        return
+    }
+    let row = v.style(ui.Style { overlay: true, bg: .Some(p.faint), radius: 8.0 })
+    v.scroll("lista", ui.Box { w: .Fill, h: .Fixed(std.num.min<f32>(s.sources.len().to_f32() * 60.0, 300.0)) }) { mut v =>
+        for i in 0..s.sources.len() {
+            let path = s.sources[i]
+            v.row_at("fonte", i, ui.Box { w: .Fill, h: .Fixed(60.0), align: .Start }) { mut v =>
+                v.row("c", ui.Box { w: .Fill, h: .Fixed(54.0), align: .Center, gap: 12.0, style: row, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+                    glyph(mut v, "i", icon.FOLDER_OPEN, 20.0, p.ink)
+                    v.col("t", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                        say(mut v, "n", std.path.file_name(path) ?? path, 14.0, F700, p.text, 370.0)
+                        say(mut v, "d", std.path.parent(path) ?? "", 13.0, F500, p.muted, 370.0)
+                    }
+                    tool(mut v, "retirar", p, icon.X, 16.0, p.muted, Msg.Open(.DropSource { at: i }))
+                }
+            }
+        }
     }
 }
 

@@ -146,6 +146,7 @@ priv fn top_bar(mut v: ui.View<Msg>, s: State, p: Paint) {
             if s.query != "" { tool(mut v, "limpar", p, icon.X, 16.0, p.muted, Msg.Query("")) }
         }
         v.space()
+        pill(mut v, "adicionar", "Adicionar", p.glass, p.text, Msg.Open(.Sources))
         tool(mut v, "atualizar", p, icon.REFRESH_CW, 19.0, if s.importing { p.ink } else { p.muted }, Msg.Import)
         tool(mut v, "tema", p, if s.dark { icon.SUN } else { icon.MOON }, 20.0, p.muted, Msg.Theme)
     }
@@ -194,14 +195,14 @@ priv fn empty(mut v: ui.View<Msg>, s: State, p: Paint, h: f32) {
     let (title, detail) = if s.tracks.len() == 0 && s.importing {
         ("Lendo suas músicas…", "Na primeira vez pode levar alguns minutos.")
     } else if s.tracks.len() == 0 {
-        ("Sua biblioteca está vazia", "Coloque suas músicas em ${s.folder} e atualize.")
+        ("Sua biblioteca está vazia", "Escolha uma pasta ou músicas avulsas, de qualquer lugar do computador.")
     } else {
         match s.page {
             .Search => if std.text.trim(s.query) == "" { ("O que você quer ouvir?", "Digite o nome de uma música, artista ou álbum.") } else { ("Nada encontrado", "Confira a escrita ou procure por outra palavra.") },
             .Liked => ("Nenhuma música curtida", "Toque no coração de uma música para guardar aqui."),
             .List(_) => ("Esta lista está vazia", "No menu de qualquer música, escolha esta lista."),
             .Auto(.Never) => ("Você já ouviu tudo", "Músicas novas aparecem aqui até a primeira vez que tocarem."),
-            .Auto(.Month) => ("Nada novo este mês", "O que você adicionar à pasta de músicas aparece aqui."),
+            .Auto(.Month) => ("Nada novo este mês", "As músicas que você adicionar aparecem aqui."),
             _ => ("Nada tocado ainda", "As músicas que você mais ouve aparecem aqui."),
         }
     }
@@ -210,7 +211,12 @@ priv fn empty(mut v: ui.View<Msg>, s: State, p: Paint, h: f32) {
         say(mut v, "d", detail, 14.0, F500, p.muted)
         if s.tracks.len() == 0 {
             v.spacer("e", .Fixed(1.0), .Fixed(6.0))
-            pill(mut v, "b", if s.importing { "Atualizando…" } else { "Atualizar biblioteca" }, p.accent, p.on, Msg.Import)
+            if !s.importing {
+                v.row("b", ui.Box { w: .Hug, h: .Hug, gap: 10.0 }) { mut v =>
+                    pill(mut v, "pasta", "Escolher pasta", p.accent, p.on, Msg.Pick(false))
+                    pill(mut v, "musicas", "Escolher músicas", p.faint, p.text, Msg.Pick(true))
+                }
+            }
         }
     }
 }

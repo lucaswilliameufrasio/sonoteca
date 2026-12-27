@@ -7,7 +7,10 @@ pub enum Job {
     Cover { album: i64, big: bool }
     Wave { id: i64, path: str }
     Lyrics { id: i64, path: str }
-    Import { folder: str }
+    Import { sources: Vec<str> }
+    Pick { files: bool, kde: bool, start: str }
+    DropTracks { ids: Vec<i64> }
+    StopImport
     /// Gravação simples no servidor. `what` completa "Não consegui salvar ...".
     Send { method: http.Method, path: str, body: str, what: str, like: i64, reload: bool }
 }
@@ -20,6 +23,8 @@ pub enum Done {
     Wave { id: i64, peaks: Vec<u8> }
     Lyrics { id: i64, verses: Vec<Verse> }
     Imported { text: str }
+    Picked { paths: Vec<str>, problem: str }
+    Stopped
     Saved
     /// `like` é a faixa cuja curtida precisa voltar atrás, ou 0.
     NotSaved { what: str, like: i64 }
@@ -48,7 +53,14 @@ pub fn run(job: Job, url: str) -> Done needs { std.sys.Fs, std.sys.Process, std.
         .Cover { album, big } => cover(url, album, big),
         .Wave { id, path } => Done.Wave { id, peaks: wave(path) },
         .Lyrics { id, path } => Done.Lyrics { id, verses: lyrics_of(path) },
-        .Import { folder } => import(folder, url),
+        .Import { sources } => import(sources),
+        .StopImport => { stop_import(); Done.Stopped },
+        .Pick { files, kde, start } => pick(files, kde, start),
+        .DropTracks { ids } => {
+            let left = ids.len()
+            for id in ids { if try { let _ = ask(.Delete, "$url/tracks/$id", "")?; true } catch { _ => false } { left -= 1 } }
+            Done.Imported { text: if left == 0 { "${songs(ids.len())} fora da biblioteca" } else { "Não consegui tirar ${songs(left)}. Tente de novo." } }
+        },
         .Send { method, path, body, what, like, reload } => {
             let ok = try { let _ = ask(method, "$url$path", body)?; true } catch { e => { std.sys.Stdio.eprintln("$path: $e"); false } }
             if !ok { Done.NotSaved { what: what.clone(), like } } else if reload { Done.Saved } else { Done.Ended { why: "" } }
@@ -153,17 +165,48 @@ struct ProbeTags { tags: Map<str, str> = Map.new<str, str>() }
 @derive(std.Json)
 struct Probe { format: ProbeTags }
 
+priv const PATTERNS: str = "*.flac *.mp3 *.opus *.ogg *.m4a *.aac *.wav *.wv *.ape *.aiff"
+
+/// Seletor de arquivos do sistema: o do KDE ou o do GNOME, o que combinar com a área de trabalho.
+priv fn pick(files: bool, kde: bool, start: str) -> Done needs { std.sys.Process } {
+    let title = if files { "Escolha as músicas" } else { "Escolha a pasta de músicas" }
+    for first in [true, false] {
+        let args: Vec<str> = if kde == first {
+            if files { ["kdialog", "--title", title.clone(), "--multiple", "--separate-output", "--getopenfilename", start.clone(), "Músicas ($PATTERNS)"] } else { ["kdialog", "--title", title.clone(), "--getexistingdirectory", start.clone()] }
+        } else {
+            if files { ["zenity", "--title", title.clone(), "--file-selection", "--filename", "$start/", "--multiple", "--separator", "\n", "--file-filter", "Músicas | $PATTERNS"] } else { ["zenity", "--title", title.clone(), "--file-selection", "--filename", "$start/", "--directory"] }
+        }
+        let cmd = std.sys.argv_command(["env"])
+        for a in args { cmd.args.push(a.clone()) }
+        cmd.stdout = std.sys.Stream.Capture
+        let out = std.sys.run_bytes(cmd, 4_194_304) catch { _ => continue }
+        if out.status == std.sys.Exit.Code(127) { continue }
+        // Cancelar devolve nada, e nada muda.
+        let paths: Vec<str> = []
+        for line in std.text.lines(std.text.from_utf8_lossy(out.stdout.view_of())) { if line.starts_with("/") { paths.push(line.clone()) } }
+        return Done.Picked { paths, problem: "" }
+    }
+    Done.Picked { paths: [], problem: "Instale o kdialog ou o zenity para escolher arquivos" }
+}
+
+/// Interrompe a leitura em andamento. Espera um pouco, porque ela pode ainda estar para começar.
+priv fn stop_import() needs { std.sys.Process } {
+    let cmd = std.sys.argv_command(["sh", "-c", "for i in 1 2 3 4 5 6 7 8 9 10; do pkill -P $$PPID -x importer && exit; sleep 0.1; done"])
+    let _ = try std.sys.run_bytes(cmd, 1024)
+}
+
 /// O importador fica ao lado do executável do player.
-priv fn import(folder: str, url: str) -> Done needs { std.sys.Process, std.sys.Stdio } {
+priv fn import(sources: Vec<str>) -> Done needs { std.sys.Process, std.sys.Stdio } {
     let here = std.path.parent(std.sys.Process.self_path() ?? "") ?? "."
-    let cmd = std.sys.argv_command(["$here/importer", folder.clone()])
+    let cmd = std.sys.argv_command(["setpriv", "--pdeathsig", "TERM", "$here/importer"])
+    for path in sources { cmd.args.push(path.clone()) }
     cmd.stdout = std.sys.Stream.Capture
-    let _ = url
     let out = std.sys.run_bytes(cmd, 1_048_576) catch { _ => return Done.Imported { text: "Não consegui abrir o importador" } }
+    if out.status is .Signal { .. } { return Done.Imported { text: "" } }
     let said = std.text.trim(std.text.from_utf8_lossy(out.stdout.view_of()))
     if said == "" {
         std.sys.Stdio.eprintln(std.text.from_utf8_lossy(out.stderr.view_of()))
-        return Done.Imported { text: "Não consegui ler a pasta $folder" }
+        return Done.Imported { text: "Não consegui ler suas músicas. O servidor está ligado?" }
     }
     Done.Imported { text: summary(said) }
 }
@@ -179,5 +222,6 @@ pub fn summary(said: str) -> str {
     let text = if n[0] == 0 { UP_TO_DATE } else { "${songs(n[0].to_u64())} ${if n[0] == 1 { "atualizada" } else { "atualizadas" }}" }
     if n[2] > 0 { text = "$text, ${n[2]} com problema" }
     if n[3] > 0 { text = "$text, ${n[3]} sem arquivo" }
+    if n.len() > 5 { text = "$text, ${n[5]} ${if n[5] == 1 { "pasta" } else { "pastas" }} sem acesso" }
     text
 }
