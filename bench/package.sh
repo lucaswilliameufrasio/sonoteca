@@ -1,7 +1,7 @@
 #!/bin/bash
 # Confere um pacote pronto, no Linux e no macOS: importa, atende o celular, abre a janela de verdade, toca sem
 # som e não deixa nada ligado, nem quando o app é morto à força. Deixa os prints em SAIDA.
-# Uso: bench/pacote.sh PROGRAMA PASTA_DE_DEMONSTRACAO SAIDA   (PROGRAMA é o script `sonoteca` ou o AppImage)
+# Uso: bench/package.sh PROGRAMA PASTA_DE_DEMONSTRACAO SAIDA   (PROGRAMA é o script `sonoteca` ou o AppImage)
 # No Linux, abra dentro do Xvfb ou de outra tela só para isso: o teste aperta teclas.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -12,7 +12,7 @@ work=$(realpath "$(mktemp -d /tmp/sono.XXXXXX)"); music=$work/musicas; mkdir -p 
 export SONOTECA_DATA=$work/dados SONOTECA_PORT=$port XDG_CONFIG_HOME=$work/config TMPDIR=$work XDG_RUNTIME_DIR=$work SONOTECA_AO=null
 # Tudo o que este teste abre tem uma destas marcas na linha de comando.
 case $app in *.AppImage) mark="$app|$work" ;; *) mark="$(dirname "$app")/out/|$(dirname "$(dirname "$app")")/MacOS/|$app|$work" ;; esac
-mine() { ps -axww -o pid=,args= | grep -E -- "$mark" | grep -vE 'grep|bench/pacote.sh' || true; }
+mine() { ps -axww -o pid=,args= | grep -E -- "$mark" | grep -vE 'grep|bench/package.sh' || true; }
 finish() {
   code=$?; trap - EXIT
   if [ $code != 0 ]; then echo "--- ainda ligados"; mine; echo "--- registros"; tail -n 30 "$SONOTECA_DATA"/*.log "$work"/*.txt 2>/dev/null || true; shot falha || true; fi
@@ -49,20 +49,20 @@ open_window() {
 }
 pid_of_player() { [ -n "$(pid_of '/player')" ]; }
 
-is "versão" "$("$app" --versao)" "$(cat "$root/VERSAO")"
+is "versão" "$("$app" --version)" "$(cat "$root/VERSION")"
 nobody || { echo "FALHOU: já havia processo aberto antes do teste"; mine; exit 1; }
 cp -R "$demo/Lia Farol" "$demo/Mara Lins" "$demo/Trio Asfalto" "$music/"
 short="$music/Curta/01 Vinte segundos.flac"; mkdir "$music/Curta"
 ffmpeg -nostdin -v error -f lavfi -i 'sine=f=330:d=20' -metadata title='Vinte segundos' -metadata artist='Teste' -metadata album='Curta' "$short"
 count=$(find "$music" -type f ! -name '*.jpg' ! -name '*.lrc' | wc -l | tr -d ' ')
-is "importa $count músicas" "$("$app" importar "$music" | cut -d, -f1)" "$count faixas lidas"
-is "a segunda vez não relê" "$("$app" importar "$music" | cut -d, -f1,2)" "0 faixas lidas, $count sem mudança"
+is "importa $count músicas" "$("$app" import "$music" | cut -d, -f1)" "$count faixas lidas"
+is "a segunda vez não relê" "$("$app" import "$music" | cut -d, -f1,2)" "0 faixas lidas, $count sem mudança"
 until_ok "nada ligado depois de importar" nobody
 
 echo "- servidor e celular"
-"$app" servidor > "$work/servidor.txt" 2>&1 & server=$!
+"$app" server > "$work/servidor.txt" 2>&1 & server=$!
 until_ok "servidor ligado" curl -fs -m 2 $u/healthz
-token=$("$app" celular "Celular da Lu" --endereco 127.0.0.1 | awk '/Token/ { print $2 }')
+token=$("$app" phone "Celular da Lu" --address 127.0.0.1 | awk '/Token/ { print $2 }')
 is "token com 43 caracteres" "${#token}" 43
 is "sem token não entra" "$(curl -s -m 20 -o /dev/null -w '%{http_code}' $phone/library)" 401
 my() { curl -s -m 60 -H "Authorization: Bearer $token" "$@"; }
@@ -71,7 +71,7 @@ id=$(my $phone/library | jq '.tracks[] | select(.title == "Vinte segundos").id')
 is "áudio pelo celular" "$(my $phone/tracks/$id/audio | sum)" "$(sum < "$short")"
 is "pedaço do áudio" "$(my -w '%{http_code}' -o /dev/null -H 'Range: bytes=10-19' $phone/tracks/$id/audio)" 206
 is "capa" "$(my -w '%{http_code}' -o /dev/null "$phone/albums/$(my $phone/library | jq '[.albums[] | select(.has_cover)][0].id')/cover")" 200
-echo "endereço que o app acha sozinho: $("$app" celular "Outro" | sed -n 's/.*\(http:[^ ]*\).*/\1/p' | head -1)"
+echo "endereço que o app acha sozinho: $("$app" phone "Outro" | sed -n 's/.*\(http:[^ ]*\).*/\1/p' | head -1)"
 kill $server; wait $server 2>/dev/null || true
 until_ok "nada ligado depois do servidor" nobody
 

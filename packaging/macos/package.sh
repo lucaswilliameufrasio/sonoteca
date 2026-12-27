@@ -3,16 +3,16 @@
 # Precisa do rsvg-convert (brew install librsvg) para o ícone.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-version=$(cat VERSAO); name=Sonoteca-$version-macos-arm64
-for f in api celular importer player flock setpriv setsid abrir pg/pronto; do [ -e "out/$f" ] || { echo "falta out/$f: rode ./build.sh"; exit 1; }; done
+version=$(cat VERSION); name=Sonoteca-$version-macos-arm64
+for f in api phone importer player flock setpriv setsid launcher pg/ready; do [ -e "out/$f" ] || { echo "falta out/$f: rode ./build.sh"; exit 1; }; done
 rm -rf dist; mkdir -p dist; work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
-app=$work/imagem/Sonoteca.app; res=$app/Contents/Resources; mkdir -p "$app/Contents/MacOS" "$res"/{out,migrations,licencas}
-for f in api celular importer player flock setpriv setsid abrir; do cp "out/$f" "$app/Contents/MacOS/"; done
-cp sonoteca VERSAO LICENSE "$res/"; cp -R assets "$res/"; rm -f "$res"/assets/fontes/*.py
+app=$work/imagem/Sonoteca.app; res=$app/Contents/Resources; mkdir -p "$app/Contents/MacOS" "$res"/{out,migrations,licenses}
+for f in api phone importer player flock setpriv setsid launcher; do cp "out/$f" "$app/Contents/MacOS/"; done
+cp sonoteca VERSION LICENSE "$res/"; cp -R assets "$res/"; rm -f "$res"/assets/fonts/*.py
 cp migrations/*.up.sql "$res/migrations/"
-cp -R out/pg "$res/out/"; rm "$res/out/pg/pronto"; mv "$res/out/pg/licencas" "$res/licencas/postgresql"
-cp pacote/licencas/blood* "$res/licencas/"
-sed "s/@VERSAO@/$version/" pacote/macos/Info.plist > "$app/Contents/Info.plist"; plutil -lint "$app/Contents/Info.plist"
+cp -R out/pg "$res/out/"; rm "$res/out/pg/ready"; mv "$res/out/pg/licenses" "$res/licenses/postgresql"
+cp packaging/licenses/blood* "$res/licenses/"
+sed "s/@VERSION@/$version/" packaging/macos/Info.plist > "$app/Contents/Info.plist"; plutil -lint "$app/Contents/Info.plist"
 
 # O desenho ocupa 824 de 1024 pontos, como nos outros ícones do sistema.
 icon=$work/sonoteca.iconset; mkdir "$icon"
@@ -32,6 +32,6 @@ ditto -c -k --keepParent "$app" "dist/$name.app.zip"
 ln -s /Applications "$work/imagem/Applications"
 # O hdiutil às vezes responde "Resource busy" sem motivo.
 for try in 1 2 3; do hdiutil create -volname Sonoteca -srcfolder "$work/imagem" -ov -format UDZO "dist/$name.dmg" && break; [ $try != 3 ] || exit 1; sleep 5; done
-sed "s/@VERSAO@/$version/" pacote/instalar.sh > dist/sonoteca-installer.sh
+sed "s/@VERSION@/$version/" packaging/install.sh > dist/sonoteca-installer.sh
 (cd dist && shasum -a 256 -- * > SHA256SUMS)
 ls -lh dist

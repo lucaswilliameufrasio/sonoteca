@@ -1,6 +1,6 @@
 #!/bin/bash
 # Confere o acesso do celular de ponta a ponta, com o script `sonoteca` de verdade, em pasta e portas
-# próprias. Uso: bench/celular.sh PASTA_DE_DEMONSTRACAO   (PORT=8290 usa também 8291 e 8292)
+# próprias. Uso: bench/phone.sh PASTA_DE_DEMONSTRACAO   (PORT=8290 usa também 8291 e 8292)
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd); demo=$(realpath "$1"); port=${PORT:-8290}
 work=$(mktemp -d); music=$work/musicas; mkdir -p "$music" "$work/config"
@@ -18,16 +18,16 @@ until_ok() { for _ in $(seq 150); do "$@" >/dev/null 2>&1 && return; sleep .2; d
 # Processos que usam a pasta deste teste, para não contar os de outra Sonoteca aberta.
 mine() { grep -lszxF "SONOTECA_CELULARES=$SONOTECA_DATA/celulares" /proc/[0-9]*/environ 2>/dev/null || true; }
 open() { ss -Hltn "sport = :$((port + 2))" | wc -l; }
-pair() { "$app" celular "$1" --endereco 127.0.0.1 > "$work/par.txt"; awk '/Token/ { print $2 }' "$work/par.txt"; }
+pair() { "$app" phone "$1" --address 127.0.0.1 > "$work/par.txt"; awk '/Token/ { print $2 }' "$work/par.txt"; }
 
 cp -r "$demo/Lia Farol" "$demo/Mara Lins" "$music/"
 mkdir "$music/Grande"; big="$music/Grande/01 Chuva longa.flac"
 ffmpeg -nostdin -v error -f lavfi -i 'anoisesrc=r=44100:a=0.5:d=600:s=7' -ac 2 -metadata title='Chuva longa' -metadata artist='Ruído' -metadata album='Grande' -metadata lyrics=$'primeira linha\nsegunda linha' "$big"
 size=$(stat -c %s "$big"); [ "$size" -ge 62914560 ] && echo "ok: FLAC de $((size / 1048576)) MB"
-"$app" importar "$music" >/dev/null
+"$app" import "$music" >/dev/null
 
 echo "- servidor sem janela"
-"$app" servidor > "$work/servidor.txt" 2>&1 & server=$!
+"$app" server > "$work/servidor.txt" 2>&1 & server=$!
 until_ok curl -fs $local/healthz; sleep 1.5
 is "sem celular pareado, a porta fica fechada" "$(open)" 0
 token=$(pair "Celular da Lu")
@@ -48,7 +48,7 @@ for row in rows:
 P
   is "QR legível" "$(zbarimg -q --raw "$work/qr.pbm")" "sonoteca://parear?url=http%3A%2F%2F127.0.0.1%3A$((port + 2))&token=$token&nome=$(uname -n)"
 fi
-is "endereço com http:// é recusado" "$("$app" celular --endereco http://x >/dev/null 2>&1 || echo $?)" 1
+is "endereço com http:// é recusado" "$("$app" phone --address http://x >/dev/null 2>&1 || echo $?)" 1
 
 echo "- quem entra"
 is "healthz sem token" "$(curl -s $u/healthz)" ok
@@ -150,14 +150,21 @@ less "memória durante os 8 envios, em KB; antes era $before" "$during" 65536
 echo "- computador e celular juntos"
 is "a janela abre com o servidor já ligado" "$(SONOTECA_SCENE=album SONOTECA_AO=null SONOTECA_SHOT=$work/tela.png timeout 60 "$app" >/dev/null 2>&1; echo $?)$(file -b --mime-type "$work/tela.png")" 0image/png
 is "fechar a janela não desliga o servidor" "$(mycode $u/library)$(kill -0 $server && echo vivo)" 200vivo
-is "importar com o servidor ligado" "$("$app" importar "$demo/Trio Asfalto" | cut -d, -f1)$(my $u/library | jq '[.albums[]|select(.title=="Km 300")]|length')" "5 faixas lidas1"
+is "importar com o servidor ligado" "$("$app" import "$demo/Trio Asfalto" | cut -d, -f1)$(my $u/library | jq '[.albums[]|select(.title=="Km 300")]|length')" "5 faixas lidas1"
 other=$(pair "Tablet")
-is "dois celulares na lista" "$("$app" celulares | cut -d, -f1 | paste -sd,)" "Celular da Lu,Tablet"
-"$app" celulares remover Celular da Lu >/dev/null
+is "dois celulares na lista" "$("$app" phones | cut -d, -f1 | paste -sd,)" "Celular da Lu,Tablet"
+"$app" phones remove Celular da Lu >/dev/null
 is "token revogado para na hora; o outro continua" "$(mycode $u/library)$(code -H "Authorization: Bearer $other" $u/library)" 401200
-"$app" celulares remover Tablet >/dev/null; sleep 1.5
+"$app" phones remove Tablet >/dev/null; sleep 1.5
 is "removido o último, a porta segue aberta e responde 401" "$(open)$(mycode $u/library)$(code -H "Authorization: Bearer $other" $u/library)" 1401401
 is "nenhum token nos registros" "$(cat "$SONOTECA_DATA"/*.log "$work/servidor.txt" | grep -cF -e "$token" -e "$other")" 0
+
+echo "- nomes da 0.2.0"
+old=$("$app" celular Antigo --endereco 127.0.0.1 | awk '/Token/ { print $2 }')
+is "celular, --endereco e celulares" "${#old}$("$app" celulares | cut -d, -f1)" 43Antigo
+is "celulares remover" "$("$app" celulares remover Antigo >/dev/null; "$app" phones | cut -d. -f1)" "Nenhum celular pareado"
+is "importar --remover-ausentes" "$("$app" importar --remover-ausentes "$music" | grep -oE '[0-9]+ removidas')" "1 removidas"
+is "--versao e --version" "$("$app" --versao)" "$("$app" --version)"
 
 echo "- desligar"
 token=$(pair Outro)
@@ -167,20 +174,20 @@ names() { for f in $(mine); do cat "${f%environ}comm" 2>/dev/null || true; done 
 left=$(names); is "para na hora; só pode sobrar o sleep de 1 segundo do script" "${left#sleep}" ""
 sleep 1.2
 is "nada continua ligado" "$(names)$(ss -Hltn "sport >= :$port and sport <= :$((port + 2))" | wc -l)" 0
-is "pareamento continua na próxima vez" "$("$app" celulares | cut -d, -f1)" Outro
+is "pareamento continua na próxima vez" "$("$app" phones | cut -d, -f1)" Outro
 
 echo "- ligar de novo e desligar, num terminal"
 terminal() { python3 -I "$root/bench/terminal.py" "$app" "$@"; }
-"$app" celulares remover Outro >/dev/null
+"$app" phones remove Outro >/dev/null
 is "Ctrl+C desliga calado" "$(terminal ctrl-c "ss -Hltn 'sport = :$((port + 2))' | wc -l > $work/porta.txt")" "código 130"
 is "ligado sem celular pareado, a porta fica fechada" "$(cat "$work/porta.txt")" 0
 token=$(pair "De volta")
 again="curl -s -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer $token' -d '$(body 0 $at)' $u/tracks/$timed/plays > $work/de-novo.txt; curl -s $local/library | jq '.tracks[]|select(.id==$timed).play_count' >> $work/de-novo.txt"
-is "Ctrl+C duas vezes" "$(terminal ctrl-c-duas "$again")" "código 130"
+is "Ctrl+C duas vezes" "$(terminal ctrl-c-twice "$again")" "código 130"
 is "id repetido não conta nem depois de reiniciar" "$(cat "$work/de-novo.txt")" 20424
-for how in grupo-int grupo-term term hup grupo-hup fechar; do is "desliga calado: $how" "$(terminal $how)" "código 130"; done
-is "Ctrl+C com o sinal ignorado por quem abriu" "$(terminal ignorado)" "código 130"
-for who in api celular; do is "queda de verdade avisa: $who" "$(terminal $who | grep -c 'parou sozinho.*código 1$')" 1; done
+for how in group-int group-term term hup group-hup close; do is "desliga calado: $how" "$(terminal $how)" "código 130"; done
+is "Ctrl+C com o sinal ignorado por quem abriu" "$(terminal ignored)" "código 130"
+for who in api phone; do is "queda de verdade avisa: $who" "$(terminal $who | grep -c 'parou sozinho.*código 1$')" 1; done
 # Um pedido preso no banco quando chega o Ctrl+C: o banco só pode desligar depois de a resposta sair.
 slow="PGPASSWORD=\$(cat $SONOTECA_DATA/senha) $root/out/pg/usr/lib/postgresql/19/bin/psql -qX -h 127.0.0.1 -p $((port + 1)) -U music -c 'BEGIN; LOCK TABLE plays; SELECT pg_sleep(2.5); COMMIT' >/dev/null 2>&1 & sleep .7; curl -s -o /dev/null -w '%{http_code}' -XPOST $local/tracks/$timed/plays > $work/lento.txt & sleep .5"
 is "Ctrl+C com um pedido em andamento" "$(terminal ctrl-c "$slow")" "código 130"

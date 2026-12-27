@@ -24,12 +24,12 @@ is "editar lista" "$(code -XPUT -H 'content-type: application/json' -d '{"name":
 curl -s -o /dev/null -XPOST $u/tracks/2/plays; is "tocar marca a data" "$(lib '.tracks[]|select(.id==2)|[.play_count, .last_played_ms>0]')" '[1,true]'
 gone=$(lib '.tracks[]|select(.id==2).path' | jq -r .); rm "$gone"
 is "sumiu do disco" "$("$root/out/importer" "$music")" "0 faixas lidas, 16 sem mudança, 0 com problema, 1 sem arquivo, 0 removidas"
-is "remover ausentes" "$("$root/out/importer" --remover-ausentes "$music")" "0 faixas lidas, 16 sem mudança, 0 com problema, 1 sem arquivo, 1 removidas"
+is "remover ausentes" "$("$root/out/importer" --remove-missing "$music")" "0 faixas lidas, 16 sem mudança, 0 com problema, 1 sem arquivo, 1 removidas"
 is "lista sem a faixa removida" "$(lib '.playlists[0].tracks')" '[]'
 is "pasta e música avulsa juntas, uma sem acesso" "$("$root/out/importer" "$music/Lia Farol" "$music/Mara Lins" "$demo/Trio Asfalto/Km 300/02 Reta.opus" "$music/hd-desligado" 2>/dev/null)" "1 faixas lidas, 16 sem mudança, 0 com problema, 0 sem arquivo, 0 removidas, 1 sem acesso"
 is "música avulsa pega a capa da pasta" "$(lib '[.albums[]|select(.title=="Km 300").has_cover]')" "[true]"
-is "caminho sem acesso não apaga nada" "$("$root/out/importer" --remover-ausentes "$music/hd-desligado" 2>/dev/null)" "0 faixas lidas, 0 sem mudança, 0 com problema, 0 sem arquivo, 0 removidas, 1 sem acesso"
-rm -rf "${music:?}"/*; is "pasta vazia não apaga a biblioteca" "$("$root/out/importer" --remover-ausentes "$music")" "0 faixas lidas, 0 sem mudança, 0 com problema, 16 sem arquivo, 0 removidas"
+is "caminho sem acesso não apaga nada" "$("$root/out/importer" --remove-missing "$music/hd-desligado" 2>/dev/null)" "0 faixas lidas, 0 sem mudança, 0 com problema, 0 sem arquivo, 0 removidas, 1 sem acesso"
+rm -rf "${music:?}"/*; is "pasta vazia não apaga a biblioteca" "$("$root/out/importer" --remove-missing "$music")" "0 faixas lidas, 0 sem mudança, 0 com problema, 16 sem arquivo, 0 removidas"
 is "apagar lista" "$(code -XDELETE $u/playlists/1)$(lib '.playlists')" '204[]'
 migration() { docker exec -i mb-db psql -qX -v ON_ERROR_STOP=1 -U music < "$root/migrations/$1.sql"; }
 migration 20261227021500_add_play_client_id.down; migration 20261224180000_add_player_data.down

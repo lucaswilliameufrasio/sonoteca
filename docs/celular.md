@@ -2,23 +2,23 @@
 
 Contrato entre o servidor da Sonoteca e o app de celular. O app só usa o que está aqui.
 
-Estado em 2026-12-27: tudo aqui funciona no servidor e é conferido por `bench/celular.sh`.
+Estado em 2026-12-27: tudo aqui funciona no servidor e é conferido por `bench/phone.sh`.
 
 ## Acesso
 
 - Do próprio computador (`127.0.0.1`), o player continua sem senha.
 - De fora, toda rota menos `GET /healthz` exige `Authorization: Bearer TOKEN`. Sem ele, ou com um token
   revogado, a resposta é 401 sem corpo.
-- Quem atende os celulares é um programa separado (`blood/celular`), na porta 8182. A API do player e o banco
+- Quem atende os celulares é um programa separado (`blood/phone`), na porta 8182. A API do player e o banco
   continuam só em `127.0.0.1`, nas portas 8180 e 8181. Com `SONOTECA_PORT`, a porta do celular é essa mais 2.
 - A porta 8182 só abre quando existe celular pareado. Depois de aberta, fica assim até o servidor desligar:
   removido o último celular, ela segue respondendo 401. Se o servidor ligar sem nenhum celular pareado, a porta
   fica fechada, e para o celular removido isso é igual a um computador desligado.
-- `sonoteca celular` cria um token próprio para cada celular e mostra o QR:
+- `sonoteca phone` cria um token próprio para cada celular e mostra o QR:
 
   `sonoteca://parear?url=http%3A%2F%2F192.168.0.10%3A8182&token=TOKEN&nome=PC-da-sala`
 
-- `nome` é o do computador. `sonoteca celulares remover NOME` revoga o token, que para de valer no pedido seguinte.
+- `nome` é o do computador. `sonoteca phones remove NOME` revoga o token, que para de valer no pedido seguinte.
   Um envio já em andamento termina.
 - O computador guarda só o SHA-256 do token, em `~/.local/share/sonoteca/celulares`.
 - O token tem 43 caracteres (`A-Z a-z 0-9 - _`). O app também deve aceitar URL e token digitados.

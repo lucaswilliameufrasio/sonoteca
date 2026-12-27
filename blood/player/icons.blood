@@ -1,4 +1,4 @@
-/// Ícones da fonte assets/fontes/sonoteca-icones.ttf, gerados por gerar-icones.py.
+/// Ícones da fonte assets/fonts/sonoteca-icons.ttf, gerados por generate-icons.py.
 namespace player.icon
 
 pub const HOUSE: str = "\u{e0f5}"

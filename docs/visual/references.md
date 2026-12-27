@@ -23,4 +23,4 @@ O que mudou, olhando Feishin, [Verdant](https://github.com/superziper/verdant-fo
 - fotos nas capas, no lugar de desenho geométrico;
 - no escuro, o topo pega a cor da capa; no claro, o fundo é cinza neutro, sem pastel.
 
-Desenhos em `v2/`, gerados por `v2/capturar.sh`.
+Desenhos em `v2/`, gerados por `v2/capture.sh`.

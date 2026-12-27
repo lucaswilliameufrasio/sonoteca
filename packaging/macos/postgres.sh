@@ -15,12 +15,12 @@ home=/usr/lib/postgresql/19 share=/usr/share/postgresql/19
   make -C contrib/pg_trgm install DESTDIR="$work/tudo"; } > "$work/log" 2>&1 || { tail -40 "$work/log"; exit 1; }
 
 pg=$root/out/pg; from=$work/tudo; bin=$pg$home/bin; lib=$pg$home/lib
-rm -rf "$pg"; mkdir -p "$bin" "$lib" "$pg/usr/share/postgresql" "$pg/licencas"
+rm -rf "$pg"; mkdir -p "$bin" "$lib" "$pg/usr/share/postgresql" "$pg/licenses"
 for f in postgres initdb pg_ctl psql pg_isready; do cp "$from$home/bin/$f" "$bin/"; done
 for f in plpgsql pg_trgm dict_snowball libpq.5; do cp -L "$from$home/lib/$f.dylib" "$lib/"; done
 cp -R "$from$share" "$pg$share"; rm -rf "$pg$share/man" "$pg$share/doc"
 find "$pg$share/extension" -type f ! -name 'plpgsql*' ! -name 'pg_trgm*' -delete
-cat COPYRIGHT src/backend/snowball/README > "$pg/licencas/postgresql-19"
+cat COPYRIGHT src/backend/snowball/README > "$pg/licenses/postgresql-19"
 # Cada programa procura a libpq ao lado dele, não em /usr/lib.
 install_name_tool -id @rpath/libpq.5.dylib "$lib/libpq.5.dylib" 2>/dev/null
 for f in "$bin"/* "$lib"/*; do
@@ -28,4 +28,4 @@ for f in "$bin"/* "$lib"/*; do
   codesign --force --sign - "$f" 2>/dev/null
   if otool -L "$f" | tail -n +2 | grep -vE '^\s+(/usr/lib/lib|/System/|@loader_path/|@rpath/libpq)'; then echo "$f depende de algo que não vai junto"; exit 1; fi
 done
-touch "$pg/pronto"; du -sh "$pg"
+touch "$pg/ready"; du -sh "$pg"

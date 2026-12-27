@@ -1,9 +1,9 @@
 # /// script
 # dependencies = ["fonttools==4.60.1"]
 # ///
-"""Gera sonoteca-icones.ttf: só os ícones Lucide que o app usa, mais versões cheias de alguns.
+"""Gera sonoteca-icons.ttf: só os ícones Lucide que o app usa, mais versões cheias de alguns.
 
-Uso: uv run gerar-icones.py lucide.ttf info.json (os dois vêm do pacote lucide-static)
+Uso: uv run generate-icons.py lucide.ttf info.json (os dois vêm do pacote lucide-static)
 """
 import json, re, sys
 from fontTools import subset
@@ -46,6 +46,6 @@ opts = subset.Options(); opts.layout_features = []; opts.notdef_outline = True; 
 s = subset.Subsetter(opts); s.populate(unicodes=list(code.values()) + [v[0] for v in new.values()]); s.subset(font)
 for r in font["name"].names:
     if r.nameID in (1, 4, 6, 16): r.string = "Sonoteca Icones" if r.nameID != 6 else "SonotecaIcones"
-font.save("sonoteca-icones.ttf")
+font.save("sonoteca-icons.ttf")
 for n in LINE: print(f'pub const {n.upper().replace("-", "_")}: str = "\\u{{{code[n]:x}}}"')
 for n in FULL: print(f'pub const {n.upper().replace("-", "_")}_FULL: str = "\\u{{{new[n][0]:x}}}"')

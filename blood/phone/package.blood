@@ -1,8 +1,8 @@
 /// O único programa da Sonoteca que atende fora do computador: confere o token de cada celular e
 /// deixa passar só as rotas de `docs/celular.md`.
 Package {
-    name: "celular"
-    entry: "celular.main"
+    name: "phone"
+    entry: "phone.main"
     deps: [
         Dep { name: "lyrics", source: .Path { path: "../lyrics" } }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }

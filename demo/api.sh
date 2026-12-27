@@ -1,9 +1,9 @@
 #!/bin/bash
 # Sobe banco e servidor de teste com a biblioteca fictícia, em 127.0.0.1:8197.
-# Uso: demo/api.sh PASTA  (e demo/api.sh parar)
+# Uso: demo/api.sh PASTA  (e demo/api.sh stop)
 set -euo pipefail
 . "$(dirname "$0")/../bench/env.sh"
-[ "${1:-}" != parar ] || { down; exit; }
+case ${1:-} in stop|parar) down; exit ;; esac
 db_up; docker exec -i mb-db psql -qX -U music -c 'TRUNCATE artists, albums, tracks, plays, covers, playlists, playlist_tracks RESTART IDENTITY'
 app_up blood
 u=http://127.0.0.1:$PORT; SONOTECA_URL=$u "$root/out/importer" "$(realpath "$1")"

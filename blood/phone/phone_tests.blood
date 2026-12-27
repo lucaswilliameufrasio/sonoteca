@@ -1,4 +1,4 @@
-namespace celular
+namespace phone
 
 test "só as rotas do contrato passam" {
     assert route_of(.Get, "/library") == Route.Library

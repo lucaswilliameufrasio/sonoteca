@@ -1,5 +1,5 @@
 /// QR para mostrar no terminal: modo byte, correção L, versões 1 a 9 (até 230 bytes).
-namespace celular
+namespace phone
 
 pub struct Qr { size: u64, dark: Vec<bool>, fixed: Vec<bool> }
 

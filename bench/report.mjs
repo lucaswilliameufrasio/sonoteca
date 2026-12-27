@@ -1,4 +1,4 @@
-// Resume results/runs.jsonl em Markdown. Uso: node bench/report.mjs > bench/RESULTADO.md
+// Resume results/runs.jsonl em Markdown. Uso: node bench/report.mjs > bench/RESULTS.md
 import { readFileSync } from "node:fs";
 const rows = readFileSync(new URL("../results/runs.jsonl", import.meta.url), "utf8").trim().split("\n").map((l) => JSON.parse(l));
 const KINDS = { blood: "Blood", rust: "Rust + sqlx", raw: "Rust + tokio-postgres" };

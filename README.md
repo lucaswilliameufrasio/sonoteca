@@ -3,13 +3,13 @@
 Player de música para a sua coleção de arquivos, no Linux e no Mac. Você adiciona pastas ou músicas de qualquer lugar e ele cuida de capas,
 fila, listas, curtidas, letras e histórico, tudo no seu computador.
 
-![Início, com atalhos, álbuns recentes e a fila ao lado](docs/telas/inicio.png)
+![Início, com atalhos, álbuns recentes e a fila ao lado](docs/screenshots/home.png)
 
 | Álbum, com a cor tirada da capa | Tocando agora, com letra |
 |---|---|
-| ![Página de um álbum com a lista de faixas](docs/telas/album.png) | ![Tela cheia com capa grande e a letra acompanhando a música](docs/telas/tocando.png) |
+| ![Página de um álbum com a lista de faixas](docs/screenshots/album.png) | ![Tela cheia com capa grande e a letra acompanhando a música](docs/screenshots/now-playing.png) |
 
-![Lista de todas as músicas no tema claro](docs/telas/musicas.png)
+![Lista de todas as músicas no tema claro](docs/screenshots/songs.png)
 
 Os prints são do app rodando, com discos inventados.
 
@@ -80,13 +80,13 @@ No botão **Adicionar**, escolha pastas inteiras ou músicas avulsas. Elas podem
 arquivos não são copiados nem movidos, e a mesma janela retira o que você não quer mais. Pelo terminal:
 `sonoteca ~/Downloads/disco /mnt/hd/musicas`.
 
-![Janela com as pastas e músicas que formam a biblioteca](docs/telas/pastas.png)
+![Janela com as pastas e músicas que formam a biblioteca](docs/screenshots/folders.png)
 
 A cada abertura o app procura arquivos novos ou alterados. Música apagada do disco continua na lista, porque
 a pasta pode estar num HD desconectado; para tirar essas faixas, com o histórico delas:
 
 ```sh
-sonoteca importar --remover-ausentes /mnt/hd/musicas
+sonoteca import --remove-missing /mnt/hd/musicas
 ```
 
 - **Capa**: a que está dentro do arquivo, ou `cover.jpg` e parecidos na pasta.
@@ -110,15 +110,17 @@ O computador pode servir a sua biblioteca para o app de celular da Sonoteca, que
 Ninguém tem acesso até você parear o primeiro aparelho:
 
 ```sh
-sonoteca celular "Celular da Lu"             # mostra o QR, o endereço e o token
-sonoteca celulares                           # quem tem acesso
-sonoteca celulares remover "Celular da Lu"   # tira o acesso
-sonoteca servidor                            # deixa ligado sem abrir a janela, até Ctrl+C
+sonoteca phone "Celular da Lu"           # mostra o QR, o endereço e o token
+sonoteca phones                          # quem tem acesso
+sonoteca phones remove "Celular da Lu"   # tira o acesso
+sonoteca server                          # deixa ligado sem abrir a janela, até Ctrl+C
 ```
 
 Com um celular pareado, ele também conecta enquanto a janela estiver aberta. O endereço é o da Tailscale, se houver,
-ou o da rede local; para usar outro, `--endereco 192.168.0.10`. Se o celular não conectar, libere a porta 8182 no firewall.
+ou o da rede local; para usar outro, `--address 192.168.0.10`. Se o celular não conectar, libere a porta 8182 no firewall.
 As rotas estão em [docs/celular.md](docs/celular.md).
+
+Os comandos em português da versão 0.2.0, como `sonoteca celular` e `sonoteca servidor`, continuam funcionando.
 
 ## Como é feito
 
@@ -153,28 +155,28 @@ No Linux, a compilação roda em contêiner, com a imagem do `Dockerfile`. No Ma
 Command Line Tools da Apple; o empacotamento usa também o `librsvg` do Homebrew. Cada pacote sai na arquitetura de quem compila.
 
 ```sh
-./build.sh && ./sonoteca                              # compila e abre
-pacote/gerar.sh                                       # gera os instaladores em dist/
+./build.sh && ./sonoteca                                        # compila e abre
+packaging/package.sh                                            # gera os instaladores em dist/
 ./b blood check && ./b blood test
-demo/gerar.sh /tmp/demo && demo/api.sh /tmp/demo      # biblioteca fictícia em 127.0.0.1:8197
-demo/print.sh album escuro tela.png                   # captura uma tela sem abrir janela
-./build.sh comparacao                                 # compila também as versões em Rust
-bench/contract.sh                                     # as três versões respondem igual?
-bench/player.sh /tmp/demo                             # rotas do player e importador
-bench/celular.sh /tmp/demo                            # acesso do celular, de ponta a ponta
-bench/pacote.sh /opt/sonoteca/sonoteca /tmp/demo prints   # pacote instalado: janela, som e desligamento
-bench/run.sh 5 5 && node bench/report.mjs > bench/RESULTADO.md
+demo/generate.sh /tmp/demo && demo/api.sh /tmp/demo             # biblioteca fictícia em 127.0.0.1:8197
+demo/screenshot.sh album escuro tela.png                        # captura uma tela sem abrir janela
+./build.sh comparison                                           # compila também as versões em Rust
+bench/contract.sh                                               # as três versões respondem igual?
+bench/player.sh /tmp/demo                                       # rotas do player e importador
+bench/phone.sh /tmp/demo                                        # acesso do celular, de ponta a ponta
+bench/package.sh /opt/sonoteca/sonoteca /tmp/demo screenshots   # pacote instalado: janela, som e desligamento
+bench/run.sh 5 5 && node bench/report.mjs > bench/RESULTS.md
 ```
 
 ### Publicar uma versão
 
-Mude `VERSAO`, faça o commit e mande uma tag `v` com o mesmo número. O [GitHub Actions](.github/workflows/release.yml)
+Mude `VERSION`, faça o commit e mande uma tag `v` com o mesmo número. O [GitHub Actions](.github/workflows/release.yml)
 compila nas três plataformas, testa cada pacote e deixa a release como rascunho, para você revisar e publicar.
 
 ## Medição
 
-Tabelas completas em [bench/RESULTADO.md](bench/RESULTADO.md); testes de falha em
-[bench/FALHAS.txt](bench/FALHAS.txt).
+Tabelas completas em [bench/RESULTS.md](bench/RESULTS.md); testes de falha em
+[bench/FAILURES.txt](bench/FAILURES.txt).
 
 O Blood passou o axum + sqlx em todas as rotas com 4 núcleos e 64 conexões. Trocando o sqlx pelo
 tokio-postgres, o Rust empatou em quatro rotas, ganhou em "uma faixa" e gastou menos processador nas
@@ -193,7 +195,7 @@ rotas com banco. Nelas, a vantagem inicial do Blood vinha do sqlx. Sem banco, o 
 
 - O player não tem senha: qualquer programa do seu computador acessa a biblioteca.
 - O celular conecta por HTTP, sem TLS e só por IPv4. Na rede local, quem espiona a rede vê o token; pela Tailscale, o caminho é cifrado.
-- `sonoteca servidor` para quando você fecha o terminal ou desliga o computador. Se ele parar com a janela aberta, abra a janela de novo.
+- `sonoteca server` para quando você fecha o terminal ou desliga o computador. Se ele parar com a janela aberta, abra a janela de novo.
 - Ainda não responde às teclas de mídia do teclado, nem reordena fila e listas arrastando.
 - A letra vem só dos seus arquivos; o app não busca na internet.
 - O Blood é pre-alpha, e a criptografia dele não foi auditada.
@@ -206,4 +208,4 @@ rotas com banco. Nelas, a vantagem inicial do Blood vinha do sqlx. Sem banco, o 
 
 ## Licença
 
-[MIT](LICENSE). As licenças do que vai junto estão em `pacote/licencas`, `assets/fontes` e, no pacote, em `licencas/`.
+[MIT](LICENSE). As licenças do que vai junto estão em `packaging/licenses`, `assets/fonts` e, no pacote, em `licenses/`.

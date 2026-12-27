@@ -2,7 +2,7 @@
 # Instala a Sonoteca na sua pasta pessoal, sem senha de administrador.
 # Rodar de novo atualiza. Suas músicas, listas e curtidas não são tocadas.
 set -eu
-version=@VERSAO@
+version=@VERSION@
 url=${SONOTECA_RELEASE:-https://github.com/lucaswilliameufrasio/sonoteca/releases/download/v$version}
 die() { echo "sonoteca: $1" >&2; exit 1; }
 arch=$(uname -m)
@@ -37,6 +37,6 @@ ln -sf "$app/sonoteca" "$HOME/.local/bin/sonoteca"
 if [ "$arch" = arm64 ]; then
   echo "Pronto: a Sonoteca está em Aplicativos, na sua pasta pessoal."
   PATH=$PATH:/opt/homebrew/bin:/usr/local/bin; hint=" (com o Homebrew: brew install mpv ffmpeg)"
-else "$app/sonoteca" atalho; hint=; fi
+else "$app/sonoteca" shortcut; hint=; fi
 for c in mpv ffprobe; do command -v $c >/dev/null || echo "Falta instalar: $([ $c = mpv ] && echo mpv || echo ffmpeg)$hint"; done
 case ":$PATH:" in *":$HOME/.local/bin:"*) echo "Para abrir pelo terminal: sonoteca" ;; *) echo "Para abrir pelo terminal: $HOME/.local/bin/sonoteca" ;; esac

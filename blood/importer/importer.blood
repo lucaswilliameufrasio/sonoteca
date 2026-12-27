@@ -1,8 +1,8 @@
 /// Importador: percorre uma pasta, lê as etiquetas com o `ffprobe` e envia cada faixa ao backend.
 ///
-/// Uso: `importer [--remover-ausentes] CAMINHO...`, com pastas ou músicas avulsas. O backend fica em `SONOTECA_URL` (padrão
+/// Uso: `importer [--remove-missing] CAMINHO...`, com pastas ou músicas avulsas. O backend fica em `SONOTECA_URL` (padrão
 /// `http://127.0.0.1:8180`). Rodar de novo lê só o que é novo ou mudou no disco. Com
-/// `--remover-ausentes`, tira da biblioteca as faixas da pasta cujo arquivo sumiu, junto com o
+/// `--remove-missing`, tira da biblioteca as faixas da pasta cujo arquivo sumiu, junto com o
 /// histórico delas. Caminho que não abre, como um HD desligado, é pulado e não perde nada. Os
 /// arquivos nunca são tocados.
 namespace importer
@@ -271,7 +271,7 @@ pub fn main() -> u8 fails { std.sys.IoError } {
     // O backend roda no próprio computador, sem TLS.
     provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         let first = std.sys.Env.arg(0) ?? ""
-        let remove_missing = first == "--remover-ausentes"
+        let remove_missing = first == "--remove-missing" || first == "--remover-ausentes"
         let here = std.sys.Env.var("PWD") ?? ""
         let roots: Vec<str> = []
         let i: u64 = if remove_missing { 1 } else { 0 }
@@ -280,7 +280,7 @@ pub fn main() -> u8 fails { std.sys.IoError } {
             i += 1
         }
         if roots.len() == 0 {
-            std.sys.Stdio.eprintln("uso: importer [--remover-ausentes] CAMINHO...")
+            std.sys.Stdio.eprintln("uso: importer [--remove-missing] CAMINHO...")
             return 2
         }
         let url = std.sys.Env.var("SONOTECA_URL") ?? "http://127.0.0.1:8180"

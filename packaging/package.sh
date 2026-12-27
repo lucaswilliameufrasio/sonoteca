@@ -3,16 +3,16 @@
 # Precisa de docker e appimagetool. A arquitetura é a do computador que compila.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-[ "$(uname -s)" != Darwin ] || exec pacote/macos/gerar.sh
+[ "$(uname -s)" != Darwin ] || exec packaging/macos/package.sh
 arch=$(uname -m); case $arch in x86_64) deb_arch=amd64 ;; aarch64) deb_arch=arm64 ;; *) echo "sem pacote para $arch"; exit 1 ;; esac
-version=$(cat VERSAO); name=sonoteca-$version-linux-$arch
-for f in out/api out/celular out/importer out/player out/lib/libwgpu_native.so out/pg/lib; do [ -e "$f" ] || { echo "falta $f: rode ./build.sh"; exit 1; }; done
+version=$(cat VERSION); name=sonoteca-$version-linux-$arch
+for f in out/api out/phone out/importer out/player out/lib/libwgpu_native.so out/pg/lib; do [ -e "$f" ] || { echo "falta $f: rode ./build.sh"; exit 1; }; done
 rm -rf dist; mkdir -p "dist/$name"; app=dist/$name
-mkdir -p "$app"/{out,pacote,migrations,licencas}
-cp sonoteca VERSAO LICENSE "$app/"; cp -r assets "$app/"; rm -f "$app"/assets/fontes/*.py
-cp pacote/sonoteca.desktop "$app/pacote/"; cp migrations/*.up.sql "$app/migrations/"
-cp -r out/api out/celular out/importer out/player out/lib out/pg "$app/out/"; mv "$app/out/pg/licencas" "$app/licencas/postgresql"
-cp pacote/licencas/* "$app/licencas/"
+mkdir -p "$app"/{out,packaging,migrations,licenses}
+cp sonoteca VERSION LICENSE "$app/"; cp -r assets "$app/"; rm -f "$app"/assets/fonts/*.py
+cp packaging/sonoteca.desktop "$app/packaging/"; cp migrations/*.up.sql "$app/migrations/"
+cp -r out/api out/phone out/importer out/player out/lib out/pg "$app/out/"; mv "$app/out/pg/licenses" "$app/licenses/postgresql"
+cp packaging/licenses/* "$app/licenses/"
 chmod -R u=rwX,go=rX "$app"
 
 # A mesma glibc que o instalador e o .deb pedem.
@@ -22,12 +22,12 @@ glibc=$(find "$app/out" -type f -exec grep -aoh 'GLIBC_2\.[0-9]*' {} + | sort -V
 tar -C dist --owner=0 --group=0 -czf "dist/$name.tar.gz" "$name"
 
 mkdir -p dist/AppDir; cp -r "$app/." dist/AppDir/
-ln -s sonoteca dist/AppDir/AppRun; cp pacote/sonoteca.desktop assets/sonoteca.svg dist/AppDir/
+ln -s sonoteca dist/AppDir/AppRun; cp packaging/sonoteca.desktop assets/sonoteca.svg dist/AppDir/
 ARCH=$arch VERSION=$version appimagetool --no-appstream ${APPIMAGE_RUNTIME:+--runtime-file "$APPIMAGE_RUNTIME"} dist/AppDir "dist/Sonoteca-$version-$arch.AppImage" >dist/appimage.log 2>&1 || { tail dist/appimage.log; exit 1; }
 
 deb=dist/deb; mkdir -p $deb/{DEBIAN,opt,usr/bin,usr/share/applications,usr/share/icons/hicolor/scalable/apps}
 cp -r "$app" $deb/opt/sonoteca; ln -s /opt/sonoteca/sonoteca $deb/usr/bin/sonoteca
-cp pacote/sonoteca.desktop $deb/usr/share/applications/; cp assets/sonoteca.svg $deb/usr/share/icons/hicolor/scalable/apps/
+cp packaging/sonoteca.desktop $deb/usr/share/applications/; cp assets/sonoteca.svg $deb/usr/share/icons/hicolor/scalable/apps/
 cat > $deb/DEBIAN/control <<C
 Package: sonoteca
 Version: $version
@@ -44,7 +44,7 @@ Description: Player de música para a sua coleção de arquivos
 C
 ./b dpkg-deb --root-owner-group -Zxz --build dist/deb "dist/sonoteca_${version}_${deb_arch}.deb" >/dev/null
 
-sed "s/@VERSAO@/$version/" pacote/instalar.sh > dist/sonoteca-installer.sh
+sed "s/@VERSION@/$version/" packaging/install.sh > dist/sonoteca-installer.sh
 rm -rf dist/AppDir dist/deb dist/appimage.log "$app"
 (cd dist && sha256sum -- * > SHA256SUMS)
 ls -lh dist

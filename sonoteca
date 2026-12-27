@@ -2,13 +2,14 @@
 # Abre a Sonoteca. O banco e o servidor ligam junto e desligam quando ela fecha.
 #   sonoteca                abre o player
 #   sonoteca CAMINHO...     abre e adiciona pastas ou músicas à biblioteca
-#   sonoteca importar ...   lê pastas ou músicas sem abrir (aceita --remover-ausentes)
-#   sonoteca celular [NOME] [--endereco HOST]   dá acesso a um celular e mostra o QR
-#   sonoteca celulares                 lista os celulares com acesso
-#   sonoteca celulares remover NOME    tira o acesso de um celular
-#   sonoteca servidor       deixa o servidor ligado sem abrir o player, até Ctrl+C
-#   sonoteca atalho         põe a Sonoteca no menu de aplicativos
-#   sonoteca --versao       mostra a versão
+#   sonoteca import ...     lê pastas ou músicas sem abrir (aceita --remove-missing)
+#   sonoteca phone [NOME] [--address HOST]   dá acesso a um celular e mostra o QR
+#   sonoteca phones                    lista os celulares com acesso
+#   sonoteca phones remove NOME        tira o acesso de um celular
+#   sonoteca server         deixa o servidor ligado sem abrir o player, até Ctrl+C
+#   sonoteca shortcut       põe a Sonoteca no menu de aplicativos
+#   sonoteca --version      mostra a versão
+# Os nomes em português da 0.2.0 (importar, celular, celulares, servidor, atalho...) continuam valendo.
 set -eu
 self=$(readlink -f "$0"); here=$(dirname "$self")
 port=${SONOTECA_PORT:-8180}; dbport=$((port + 1)); phoneport=$((port + 2))
@@ -43,7 +44,7 @@ stop() {
   pgrun pg_ctl -D "$data/banco" -m fast -w -t 30 stop >/dev/null 2>&1 || true
   [ -z "${db_pid:-}" ] || wait "$db_pid" 2>/dev/null || true
 }
-# Usa o servidor que já estiver ligado, da janela ou do `sonoteca servidor`. Senão, liga um, que para
+# Usa o servidor que já estiver ligado, da janela ou do `sonoteca server`. Senão, liga um, que para
 # junto com quem ligou.
 connect() {
   prepare
@@ -55,7 +56,7 @@ connect() {
   start
 }
 prepare() {
-  for f in api celular importer player; do [ -x "$out/$f" ] || die "Falta compilar: rode ./build.sh"; done
+  for f in api phone importer player; do [ -x "$out/$f" ] || die "Falta compilar: rode ./build.sh"; done
   command -v curl >/dev/null || die "Instale o curl."
   mkdir -p "$data"; chmod 700 "$data"
   exec 9>"$data/trava"
@@ -92,7 +93,7 @@ start() {
     i=$((i + 1)); { [ $i -lt 100 ] && kill -0 "$api" 2>/dev/null; } || die "O servidor não ligou. Veja $data/servidor.log"; sleep .1
   done
   # Só abre a porta para a rede quando há celular pareado.
-  PORT=$phoneport setpriv --pdeathsig TERM "$out/celular" servir 2>"$data/celular.log" 9>&- &
+  PORT=$phoneport setpriv --pdeathsig TERM "$out/phone" serve 2>"$data/celular.log" 9>&- &
   phone=$!
 }
 # Cada migração entra junto com o próprio registro: ou as duas coisas, ou nenhuma.
@@ -129,7 +130,7 @@ serve() {
   flock -n 9 || { echo "A Sonoteca já está ligada. Este servidor assume quando ela fechar."; flock 9; }
   start
   echo "Servidor ligado. Ctrl+C desliga."
-  [ -s "$SONOTECA_CELULARES" ] || echo "Nenhum celular tem acesso ainda. Para parear: sonoteca celular"
+  [ -s "$SONOTECA_CELULARES" ] || echo "Nenhum celular tem acesso ainda. Para parear: sonoteca phone"
   while kill -0 "$api" 2>/dev/null && kill -0 "$phone" 2>/dev/null; do sleep 1 & wait $! 2>/dev/null || true; done
   # Os dois também recebem o Ctrl+C e só terminam com 0 quando alguém pediu. Isso conta quando este script
   # não vê o sinal: aberto com & por outro script, ele o ignora.
@@ -153,47 +154,47 @@ pair() {
   name=; host=
   while [ $# -gt 0 ]; do
     case $1 in
-      --endereco) [ $# -gt 1 ] || die "Faltou o endereço depois de --endereco."; host=$2; shift 2 ;;
+      --address|--endereco) [ $# -gt 1 ] || die "Faltou o endereço depois de $1."; host=$2; shift 2 ;;
       --*) die "Não conheço a opção $1." ;;
       *) name="$name${name:+ }$1"; shift ;;
     esac
   done
   [ -n "$host" ] || host=$(address)
-  [ -n "$host" ] || die "Não achei o endereço deste computador na rede. Informe com --endereco."
-  case $host in *[!A-Za-z0-9.-]*) die "Use só o endereço, sem http:// nem porta: --endereco 192.168.0.10" ;; esac
+  [ -n "$host" ] || die "Não achei o endereço deste computador na rede. Informe com --address."
+  case $host in *[!A-Za-z0-9.-]*) die "Use só o endereço, sem http:// nem porta: --address 192.168.0.10" ;; esac
   prepare; exec 9>&-
-  phones novo "$name" "$(uname -n)" "http://$host:$phoneport"
+  phones add "$name" "$(uname -n)" "http://$host:$phoneport"
   echo
-  if ! alive; then echo "Para o celular conectar, deixe a Sonoteca aberta ou rode: sonoteca servidor"; return; fi
+  if ! alive; then echo "Para o celular conectar, deixe a Sonoteca aberta ou rode: sonoteca server"; return; fi
   i=0
   until curl -fs -o /dev/null -m 2 "http://127.0.0.1:$phoneport/healthz"; do
     i=$((i + 1)); [ $i -lt 20 ] || die "O celular foi pareado, mas a porta $phoneport não abriu. Veja $data/celular.log"; sleep .2
   done
   echo "O servidor está ligado: o celular já pode conectar."
 }
-phones() { flock "$data/celulares.trava" "$out/celular" "$@"; }
+phones() { flock "$data/celulares.trava" "$out/phone" "$@"; }
 
 case ${1:-} in
   "") open_player ;;
-  importar) shift; need_ffmpeg; connect; setpriv --pdeathsig TERM "$out/importer" "$@" ;;
-  servidor) serve ;;
-  celular) shift; pair "$@" ;;
-  celulares)
+  import|importar) shift; need_ffmpeg; connect; setpriv --pdeathsig TERM "$out/importer" "$@" ;;
+  server|servidor) serve ;;
+  phone|celular) shift; pair "$@" ;;
+  phones|celulares)
     prepare; exec 9>&-
     case ${2:-} in
-      "") phones lista ;;
-      remover) shift 2; [ $# -gt 0 ] || die "Diga o nome: sonoteca celulares remover NOME"; phones remover "$*" ;;
-      *) die "Use: sonoteca celulares ou sonoteca celulares remover NOME" ;;
+      "") phones list ;;
+      remove|remover) shift 2; [ $# -gt 0 ] || die "Diga o nome: sonoteca phones remove NOME"; phones remove "$*" ;;
+      *) die "Use: sonoteca phones ou sonoteca phones remove NOME" ;;
     esac ;;
-  atalho)
+  shortcut|atalho)
     [ -z "$mac" ] || die "No macOS não precisa: a Sonoteca já aparece em Aplicativos."
     apps=${XDG_DATA_HOME:-$HOME/.local/share}
     mkdir -p "$apps/applications" "$apps/icons/hicolor/scalable/apps"
     cp "$here/assets/sonoteca.svg" "$apps/icons/hicolor/scalable/apps/sonoteca.svg"
     # Num AppImage, o caminho que fica é o do arquivo baixado.
-    sed "s|^Exec=.*|Exec=\"${APPIMAGE:-$self}\"|" "$here/pacote/sonoteca.desktop" > "$apps/applications/sonoteca.desktop"
+    sed "s|^Exec=.*|Exec=\"${APPIMAGE:-$self}\"|" "$here/packaging/sonoteca.desktop" > "$apps/applications/sonoteca.desktop"
     echo "Pronto: a Sonoteca está no menu de aplicativos." ;;
-  --versao|--version) cat "$here/VERSAO" ;;
-  *) [ -e "$1" ] || { sed -n '2,11s/^# \{0,1\}//p' "$0"; exit 2; }
+  --version|--versao) cat "$here/VERSION" ;;
+  *) [ -e "$1" ] || { sed -n '2,12s/^# \{0,1\}//p' "$0"; exit 2; }
      open_player "$@" ;;
 esac

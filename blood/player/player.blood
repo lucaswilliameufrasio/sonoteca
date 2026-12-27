@@ -200,8 +200,8 @@ pub fn main() -> u8 fails { std.sys.IoError } {
 
         let r = if shot is .Some(_) { ui.app.Runner.open_headless<ui.app.Main, Msg>(ui.BackingScale.Scale1x) } else { ui.app.Runner.open<ui.app.Main, Msg>() }
         defer r.close()
-        for w in 0..4u64 { r.font((16 + w).to_u8(), "$assets/fontes/figtree-${500 + w * 100}.ttf") }
-        r.font(20, "$assets/fontes/sonoteca-icones.ttf")
+        for w in 0..4u64 { r.font((16 + w).to_u8(), "$assets/fonts/figtree-${500 + w * 100}.ttf") }
+        r.font(20, "$assets/fonts/sonoteca-icons.ttf")
 
         scope {
             let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()

@@ -1,13 +1,13 @@
-# Abre `sonoteca servidor` num pseudoterminal, espera ligar, desliga do jeito pedido e mostra o que saiu
+# Abre `sonoteca server` num pseudoterminal, espera ligar, desliga do jeito pedido e mostra o que saiu
 # depois disso e o código. Uso: terminal.py SONOTECA JEITO [COMANDO ANTES DE DESLIGAR]
 import os, pty, select, signal, subprocess, sys, time
 
 app, how = sys.argv[1:3]
 pid, fd = pty.fork()
 if pid == 0:
-    if how == "ignorado":
+    if how == "ignored":
         signal.signal(signal.SIGINT, signal.SIG_IGN)
-    os.execv(app, [app, "servidor"])
+    os.execv(app, [app, "server"])
 
 
 def read(limit, until=None):
@@ -35,20 +35,20 @@ if "Ctrl+C desliga." not in start:
 read(1.2)
 if len(sys.argv) > 3:
     subprocess.run(["bash", "-c", sys.argv[3]], check=True)
-if how in ("ctrl-c", "ignorado"):
+if how in ("ctrl-c", "ignored"):
     os.write(fd, b"\x03")
-elif how == "ctrl-c-duas":
+elif how == "ctrl-c-twice":
     os.write(fd, b"\x03")
     time.sleep(0.3)
     os.write(fd, b"\x03")
-elif how.startswith("grupo-"):
+elif how.startswith("group-"):
     os.killpg(pid, signal.Signals["SIG" + how[6:].upper()])
 elif how in ("term", "hup"):
     os.kill(pid, signal.Signals["SIG" + how.upper()])
-elif how == "fechar":
+elif how == "close":
     os.close(fd)
 else:
     os.kill(child(how), signal.SIGKILL)
-left = "" if how == "fechar" else read(20)
+left = "" if how == "close" else read(20)
 code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
 print(" ".join([*left.replace("^C", "").split(), f"código {code}"]))

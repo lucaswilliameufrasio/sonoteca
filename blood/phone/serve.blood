@@ -1,5 +1,5 @@
 /// Atende os celulares: uma conexão por trabalhador, com limite de quantidade, de tamanho e de tempo.
-namespace celular
+namespace phone
 
 /// Conexões abertas ao mesmo tempo, no total e por endereço, para um só aparelho não ocupar tudo.
 pub const WORKERS: u64 = 96

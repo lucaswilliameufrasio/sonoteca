@@ -1,7 +1,7 @@
 /// Celulares pareados, um por linha: `resumo-do-token<TAB>data<TAB>nome`. O token em si não é guardado.
 ///
 /// O arquivo é relido a cada pedido, então parear e remover valem na hora.
-namespace celular
+namespace phone
 
 pub struct Phone { hash: str, since: str, name: str }
 

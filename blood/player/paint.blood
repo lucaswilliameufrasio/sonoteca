@@ -1,4 +1,4 @@
-/// Cores, textos e peças pequenas usadas por todas as telas. Valores de docs/visual/v2/desenho.html.
+/// Cores, textos e peças pequenas usadas por todas as telas. Valores de docs/visual/v2/mockup.html.
 namespace player
 
 priv const F500: u8 = 16
