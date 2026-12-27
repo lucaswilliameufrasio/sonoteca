@@ -6,9 +6,9 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     let p = s.paint(current)
     let root = v.style(ui.Style { bg: .Some(p.bg), color: .Some(p.text) })
     v.stack("raiz", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
-        v.col("tela", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: GAP, top: GAP, right: GAP, bottom: 0.0 } }) { mut v =>
+        v.col("tela", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: GAP, top: roof(), right: GAP, bottom: 0.0 } }) { mut v =>
             if s.full { full(mut v, s, p, current) } else {
-                v.row("corpo", ui.Box { w: .Fill, h: .Fixed(s.h - GAP - BAR), gap: GAP }) { mut v =>
+                v.row("corpo", ui.Box { w: .Fill, h: .Fixed(s.h - roof() - BAR), gap: GAP }) { mut v =>
                     sidebar(mut v, s, p)
                     center(mut v, s, current)
                     if s.has_panel() { panel(mut v, s, p) }
@@ -129,7 +129,7 @@ priv fn scrollbar(mut v: ui.View<Msg>, s: State, p: Paint, y: f32) {
     let bar = v.style(ui.Style { bg: .Some(p.over(p.panel, 0.3)), hover_bg: .Some(p.muted), radius: 3.0 })
     v.row("barra", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets { left: 0.0, top: at, right: 2.0, bottom: 0.0 } }) { mut v =>
         v.row("puxador", ui.Box { w: .Fixed(12.0), h: .Fixed(thumb), justify: .Center }) { mut v => v.rect("cor", ui.Box { w: .Fixed(6.0), h: .Fill, style: bar }) }
-        v.on_drag { e => if e.kind is .Move { .Some(Msg.ScrollTo((e.rect.y + e.dy - GAP - TOP) / (view - thumb) * max)) } else { .None } }
+        v.on_drag { e => if e.kind is .Move { .Some(Msg.ScrollTo((e.rect.y + e.dy - roof() - TOP) / (view - thumb) * max)) } else { .None } }
     }
 }
 

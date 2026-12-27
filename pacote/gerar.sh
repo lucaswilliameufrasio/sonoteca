@@ -42,8 +42,7 @@ Homepage: https://github.com/lucaswilliameufrasio/sonoteca
 Description: Player de música para a sua coleção de arquivos
  Capas, fila, listas, curtidas, letras e histórico, tudo no seu computador.
 C
-docker run --rm -v "$PWD/dist:/d" debian:trixie-slim dpkg-deb --root-owner-group -Zxz --build /d/deb "/d/sonoteca_${version}_${deb_arch}.deb" >/dev/null
-[ "$(stat -c %u "dist/sonoteca_${version}_${deb_arch}.deb")" = "$(id -u)" ] || docker run --rm -v "$PWD/dist:/d" debian:trixie-slim chown "$(id -u):$(id -g)" "/d/sonoteca_${version}_${deb_arch}.deb"
+./b dpkg-deb --root-owner-group -Zxz --build dist/deb "dist/sonoteca_${version}_${deb_arch}.deb" >/dev/null
 
 sed "s/@VERSAO@/$version/" pacote/instalar.sh > dist/sonoteca-installer.sh
 rm -rf dist/AppDir dist/deb dist/appimage.log "$app"

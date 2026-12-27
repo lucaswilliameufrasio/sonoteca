@@ -33,7 +33,7 @@ click() {
   if [ $mac ]; then
     at=$(osascript -e 'tell application "System Events" to get position of window 1 of (first process whose bundle identifier is "com.lucaseufrasio.sonoteca" and background only is false)')
     osascript -l JavaScript -e 'ObjC.import("CoreGraphics"); function run(a) { const right = a[2] == "3"; for (const t of right ? [3, 4] : [1, 2]) { $.CGEventPost(0, $.CGEventCreateMouseEvent($(), t, $.CGPointMake(+a[0], +a[1]), right ? 1 : 0)); delay(0.1) } }' \
-      $((${at%%,*} + $1)) $((${at##*, } + 32 + $2)) "$3"
+      $((${at%%,*} + $1)) $((${at##*, } + 20 + $2)) "$3"
   else
     xdotool mousemove --window "$(xdotool getactivewindow)" "$1" "$2" click "$3"
   fi
@@ -90,7 +90,8 @@ key 49 space; until_ok "o espaço faz tocar" playing; sleep 4; shot janela-tocan
 plays() { [ "$(curl -s $u/library | jq ".tracks[] | select(.id == $id).play_count")" = 1 ]; }
 until_ok "ouvida contada na metade da música" plays
 click 80 195 1; sleep 2; click 500 330 3; sleep 2; shot janela-menu
-if [ $mac ]; then osascript -e 'tell application id "com.lucaseufrasio.sonoteca" to quit'; else xdotool key alt+F4; fi
+# O kit responde "cancelado" ao pedido do macOS e fecha logo depois.
+if [ $mac ]; then osascript -e 'tell application id "com.lucaseufrasio.sonoteca" to quit' || true; else xdotool key alt+F4; fi
 until_ok "fechar a janela desliga tudo" nobody
 
 for victim in player sonoteca; do
