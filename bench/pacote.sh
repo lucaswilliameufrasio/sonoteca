@@ -25,7 +25,7 @@ until_ok() { what=$1; shift; for _ in $(seq 150); do if "$@" >/dev/null 2>&1; th
 sum() { if [ $mac ]; then shasum -a 256; else sha256sum; fi | cut -d' ' -f1; }
 nobody() { [ -z "$(mine)" ]; }
 playing() { mine | grep -q 'mpv.*sonoteca-[0-9]*.sock'; }
-pid_of() { mine | grep -E "$1" | awk 'NR == 1 { print $1 }'; }
+pid_of() { mine | grep -v 'setpriv ' | grep -E "$1" | awk 'NR == 1 { print $1 }'; }
 shot() { if [ $mac ]; then screencapture -x "$shots/$1.png"; else ffmpeg -nostdin -v error -y -f x11grab -i "$DISPLAY" -frames:v 1 "$shots/$1.png"; fi; }
 key() { if [ $mac ]; then osascript -e "tell application \"System Events\" to key code $1"; else xdotool key "$2"; fi; }
 # Clica num ponto da janela, contado do canto de cima do conteúdo. O terceiro é 1 (esquerdo) ou 3 (direito).
@@ -41,8 +41,8 @@ click() {
 open_window() {
   if [ $mac ]; then
     # Pelo sistema, como no Finder: sem o PATH nem o resto do ambiente do terminal.
-    open -n "$(dirname "$(dirname "$(dirname "$app")")")" --env SONOTECA_DATA="$SONOTECA_DATA" --env SONOTECA_PORT="$port" \
-      --env XDG_CONFIG_HOME="$XDG_CONFIG_HOME" --env TMPDIR="$work" --env SONOTECA_AO=null
+    open -n --env SONOTECA_DATA="$SONOTECA_DATA" --env SONOTECA_PORT="$port" --env XDG_CONFIG_HOME="$XDG_CONFIG_HOME" \
+      --env TMPDIR="$work" --env SONOTECA_AO=null "$(dirname "$(dirname "$(dirname "$app")")")"
   else "$app" > "$work/janela.txt" 2>&1 & fi
   until_ok "$1: servidor ligado" curl -fs -m 2 $u/healthz
   until_ok "$1: janela aberta" pid_of_player; sleep 6

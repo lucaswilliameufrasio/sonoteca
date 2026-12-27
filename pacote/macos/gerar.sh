@@ -32,5 +32,6 @@ ditto -c -k --keepParent "$app" "dist/$name.app.zip"
 ln -s /Applications "$work/imagem/Applications"
 # O hdiutil às vezes responde "Resource busy" sem motivo.
 for try in 1 2 3; do hdiutil create -volname Sonoteca -srcfolder "$work/imagem" -ov -format UDZO "dist/$name.dmg" && break; [ $try != 3 ] || exit 1; sleep 5; done
+sed "s/@VERSAO@/$version/" pacote/instalar.sh > dist/sonoteca-installer.sh
 (cd dist && shasum -a 256 -- * > SHA256SUMS)
 ls -lh dist
