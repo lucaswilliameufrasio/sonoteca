@@ -1,53 +1,78 @@
 #!/bin/sh
-# Abre a Sonoteca. Sobe o banco e o servidor se estiverem parados.
-#   ./sonoteca                abre o player
-#   ./sonoteca CAMINHO...     abre e adiciona pastas ou músicas à biblioteca
-#   ./sonoteca importar ...   lê pastas ou músicas sem abrir (aceita --remover-ausentes)
-#   ./sonoteca parar          desliga banco e servidor; os dados ficam guardados
-#   ./sonoteca atalho         põe a Sonoteca no menu de aplicativos
+# Abre a Sonoteca. O banco e o servidor ligam junto e desligam quando ela fecha.
+#   sonoteca                abre o player
+#   sonoteca CAMINHO...     abre e adiciona pastas ou músicas à biblioteca
+#   sonoteca importar ...   lê pastas ou músicas sem abrir (aceita --remover-ausentes)
+#   sonoteca atalho         põe a Sonoteca no menu de aplicativos
+#   sonoteca --versao       mostra a versão
 set -eu
-here=$(dirname "$(readlink -f "$0")")
-port=${SONOTECA_PORT:-8180}
+self=$(readlink -f "$0"); here=$(dirname "$self")
+port=${SONOTECA_PORT:-8180}; dbport=$((port + 1))
+data=${SONOTECA_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/sonoteca}
+bin=$here/out/pg/usr/lib/postgresql/19/bin
 export SONOTECA_URL="http://127.0.0.1:$port" SONOTECA_ASSETS="$here/assets"
 
 die() {
   echo "sonoteca: $1" >&2
   # Aberta pelo menu, a mensagem precisa aparecer em algum lugar.
-  [ -t 2 ] || notify-send Sonoteca "$1" 2>/dev/null || true
+  [ -t 2 ] || notify-send -i sonoteca Sonoteca "$1" 2>/dev/null || true
   exit 1
 }
-compose() { docker compose --progress quiet -f "$here/compose.yaml" "$@"; }
-sql() { compose exec -T db psql -qXtA -v ON_ERROR_STOP=1 -U music "$@"; }
+pgrun() { tool=$1; shift; LC_ALL=C.UTF-8 "$bin/$tool" "$@" 9>&-; }
+sql() { PGPASSWORD=$secret pgrun psql -qXtA -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$dbport" -U music -d "${db:-music}" "$@"; }
+alive() { curl -fs -o /dev/null -m 2 "$SONOTECA_URL/healthz"; }
 
-start() {
-  curl -fs -o /dev/null -m 2 "$SONOTECA_URL/healthz" && [ -z "$(pending)" ] && return
-  for f in api importer player; do [ -x "$here/out/$f" ] || die "Falta compilar: rode ./build.sh"; done
-  compose up -d --wait db || die "O banco não subiu. O Docker está ligado?"
-  migrate
-  compose up -d api || die "O servidor não subiu."
-  i=0
-  until curl -fs -o /dev/null -m 2 "$SONOTECA_URL/healthz"; do
-    i=$((i + 1)); [ $i -lt 100 ] || die "O servidor não respondeu na porta $port."; sleep .1
-  done
+stop() {
+  trap - EXIT INT TERM HUP
+  [ -z "${api:-}" ] || { kill "$api" 2>/dev/null || true; wait "$api" 2>/dev/null || true; }
+  pgrun pg_ctl -D "$data/banco" -m fast -w -t 30 stop >/dev/null 2>&1 || true
 }
-applied() { sql -c "SELECT name FROM schema_migrations" 2>/dev/null || true; }
-pending() {
-  done=$(applied)
-  for m in "$here"/migrations/*.up.sql; do
-    printf '%s\n' "$done" | grep -qxF "$(basename "$m" .up.sql)" || echo "$m"
+start() {
+  for f in api importer player; do [ -x "$here/out/$f" ] || die "Falta compilar: rode ./build.sh"; done
+  command -v curl >/dev/null || die "Instale o curl."
+  mkdir -p "$data"; chmod 700 "$data"
+  exec 9>"$data/trava"
+  flock -n 9 || die "A Sonoteca já está aberta."
+  # Banco que ficou ligado porque a última abertura foi morta à força.
+  [ ! -s "$data/banco/postmaster.pid" ] || pgrun pg_ctl -D "$data/banco" -m fast -w -t 30 stop >/dev/null 2>&1 || true
+  ! alive || die "A porta $port está ocupada por outro programa."
+  if [ ! -s "$data/banco/PG_VERSION" ]; then
+    # Sobra de uma primeira abertura interrompida: ainda não há nada seu ali.
+    rm -rf "$data/banco.novo"
+    (umask 077; head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$data/senha")
+    pgrun initdb -D "$data/banco.novo" -U music --pwfile="$data/senha" --auth=scram-sha-256 --encoding=UTF8 \
+      --locale-provider=builtin --builtin-locale=C.UTF-8 --locale=C >"$data/banco.log" 2>&1 || die "Não consegui criar o banco. Veja $data/banco.log"
+    mv "$data/banco.novo" "$data/banco"
+  fi
+  secret=$(cat "$data/senha")
+  trap stop EXIT; trap 'exit 130' INT TERM HUP
+  pgrun pg_ctl -D "$data/banco" -l "$data/banco.log" -w -t 60 \
+    -o "-c listen_addresses=127.0.0.1 -c port=$dbport -c unix_socket_directories='' -c max_connections=30 -c jit=off" start >/dev/null 2>&1 \
+    || die "O banco não ligou. Veja $data/banco.log"
+  [ "$(db=postgres; sql -c "SELECT 1 FROM pg_database WHERE datname = 'music'")" = 1 ] || (db=postgres; sql -c "CREATE DATABASE music")
+  migrate
+  PORT=$port DATABASE_URL="postgres://music:$secret@127.0.0.1:$dbport/music?sslmode=disable" setpriv --pdeathsig TERM "$here/out/api" 2>"$data/servidor.log" 9>&- &
+  api=$!
+  i=0
+  until alive; do
+    i=$((i + 1)); { [ $i -lt 100 ] && kill -0 "$api" 2>/dev/null; } || die "O servidor não ligou. Veja $data/servidor.log"; sleep .1
   done
 }
 # Cada migração entra junto com o próprio registro: ou as duas coisas, ou nenhuma.
 migrate() {
-  sql -c "CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())" 2>/dev/null
-  pending | while IFS= read -r m; do
-    { cat "$m"; echo; echo "INSERT INTO schema_migrations (name) VALUES ('$(basename "$m" .up.sql)');"; } | sql -1 >/dev/null || exit 1
-  done || die "Uma migração falhou; nada foi alterado por ela."
+  sql -c "SET client_min_messages = warning; CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())"
+  done=$(sql -c "SELECT name FROM schema_migrations")
+  for m in "$here"/migrations/*.up.sql; do
+    name=$(basename "$m" .up.sql)
+    printf '%s\n' "$done" | grep -qxF "$name" && continue
+    { cat "$m"; echo; echo "INSERT INTO schema_migrations (name) VALUES ('$name');"; } | sql -1 >/dev/null || die "A migração $name falhou; nada foi alterado por ela."
+  done
 }
+need_ffmpeg() { command -v ffprobe >/dev/null || die "Instale o ffmpeg para ler as músicas."; }
 
 open_player() {
   command -v mpv >/dev/null || die "Instale o mpv para tocar música."
-  command -v ffprobe >/dev/null || die "Instale o ffmpeg para ler as músicas."
+  need_ffmpeg
   # O player guarda os caminhos, então eles precisam ser completos.
   n=$#
   while [ "$n" -gt 0 ]; do
@@ -55,20 +80,20 @@ open_player() {
     shift; set -- "$@" "$path"; n=$((n - 1))
   done
   start
-  LD_LIBRARY_PATH="$here/out/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" exec "$here/out/player" "$@"
+  LD_LIBRARY_PATH="$here/out/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$here/out/player" "$@" 9>&-
 }
 
 case ${1:-} in
   "") open_player ;;
-  importar) shift; start; exec "$here/out/importer" "$@" ;;
-  parar) compose stop ;;
+  importar) shift; need_ffmpeg; start; "$here/out/importer" "$@" ;;
   atalho)
     apps=${XDG_DATA_HOME:-$HOME/.local/share}
     mkdir -p "$apps/applications" "$apps/icons/hicolor/scalable/apps"
     cp "$here/assets/sonoteca.svg" "$apps/icons/hicolor/scalable/apps/sonoteca.svg"
-    printf '[Desktop Entry]\nType=Application\nName=Sonoteca\nComment=Suas músicas\nExec="%s"\nIcon=sonoteca\nCategories=AudioVideo;Audio;Player;\nStartupWMClass=sonoteca\n' \
-      "$here/sonoteca" > "$apps/applications/sonoteca.desktop"
+    # Num AppImage, o caminho que fica é o do arquivo baixado.
+    sed "s|^Exec=.*|Exec=\"${APPIMAGE:-$self}\"|" "$here/pacote/sonoteca.desktop" > "$apps/applications/sonoteca.desktop"
     echo "Pronto: a Sonoteca está no menu de aplicativos." ;;
-  *) [ -e "$1" ] || { sed -n '2,8s/^# \{0,1\}//p' "$0"; exit 2; }
+  --versao|--version) cat "$here/VERSAO" ;;
+  *) [ -e "$1" ] || { sed -n '2,7s/^# \{0,1\}//p' "$0"; exit 2; }
      open_player "$@" ;;
 esac

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Sonoteca
+Comment=Suas músicas
+Exec=sonoteca
+Icon=sonoteca
+Categories=AudioVideo;Audio;Player;
+StartupWMClass=sonoteca

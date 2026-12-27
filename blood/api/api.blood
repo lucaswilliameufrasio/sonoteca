@@ -242,14 +242,14 @@ priv fn setting(name: str, fallback: u64) -> u64 needs { std.sys.Env } {
 
 /// Um reator com os próprios trabalhadores. Quando `stop` dispara, para de aceitar conexões e espera
 /// as requisições abertas, até 5 s.
-priv fn shard(stop: std.sync.WaitFlag, db: sql.pg.Pool, workers: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.tasks.Tasks }
+priv fn shard(stop: std.sync.WaitFlag, db: sql.pg.Pool, workers: u64, addr: u32, port: u16) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.tasks.Tasks }
     fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded }
 {
     provide { Worker(db), http.SseHub.None, sql.pg.Pooled(db) } {
         // Com `WORKERS=0` o conjunto existe, mas não é usado.
         let pool = http.WorkerPool.new(http.WorkerConfig { offload: http.OffloadOptions { max_in_flight: 1_024 }, workers: std.num.max<u64>(workers, 1) })?
         defer pool.release()
-        let (server, handle) = http.BoundServer.bind(http.ServerConfig { addr: http.ANY_ADDR, port: 8080, reuseport: true })?
+        let (server, handle) = http.BoundServer.bind(http.ServerConfig { addr, port, reuseport: true })?
         defer handle.release()
         scope {
             let closer = fork {
@@ -272,8 +272,8 @@ priv fn shard(stop: std.sync.WaitFlag, db: sql.pg.Pool, workers: u64) needs { st
 }
 
 /// Roda um reator até o fim e registra por que ele parou.
-priv fn run_shard(stop: std.sync.WaitFlag, db: sql.pg.Pool, workers: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.tasks.Tasks } {
-    try { shard(stop, db, workers)? } catch {
+priv fn run_shard(stop: std.sync.WaitFlag, db: sql.pg.Pool, workers: u64, addr: u32, port: u16) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.tasks.Tasks } {
+    try { shard(stop, db, workers, addr, port)? } catch {
         std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("reator parou: $kind"),
         http.WorkerLimitExceeded { limit, .. } => std.sys.Stdio.eprintln("reator parou: no máximo $limit trabalhadores"),
         _ => std.sys.Stdio.eprintln("reator parou: rotas em conflito"),
@@ -296,6 +296,9 @@ pub fn main() -> u8
     let size = setting("DB_POOL", 16)
     let shards = setting("SHARDS", 4)
     let workers = setting("WORKERS", 4)
+    // Só atende este computador, a menos que `BIND=0.0.0.0` peça o contrário.
+    let addr = if std.sys.Env.var("BIND") == .Some("0.0.0.0") { http.ANY_ADDR } else { http.LOOPBACK }
+    let port = setting("PORT", 8080).to_u16()
     let config = sql.pg.PoolConfig.from_pg(pg.Config.from_url(url)?)
     config.max_size = size
     config.min_idle = size
@@ -303,10 +306,10 @@ pub fn main() -> u8
     defer pool.close()
     let _ = pool.warmup()?
     provide { std.tasks.Tasks = std.tasks.PoolTasks } {
-        std.sys.Stdio.eprintln("ouvindo na porta 8080: $shards reatores, $workers trabalhadores em cada, limite ${http.WorkerPool.max_workers()}")
+        std.sys.Stdio.eprintln("ouvindo na porta $port: $shards reatores, $workers trabalhadores em cada, limite ${http.WorkerPool.max_workers()}")
         scope {
             let all: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-            for _ in 0..shards { all.push_linear(fork { run_shard(stop, pool, workers) }) }
+            for _ in 0..shards { all.push_linear(fork { run_shard(stop, pool, workers, addr, port) }) }
             let _ = try std.sys.Signals.wait(signals, .None)
             stop.notify_all()
             for t in move all { std.tasks.Task.join_ok<()>(move t) }

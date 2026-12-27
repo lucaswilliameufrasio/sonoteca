@@ -31,19 +31,31 @@ Sonoteca é uma [coleção de sons](https://dicionario.priberam.org/sonoteca). O
 
 ## Instalar
 
-Precisa de Linux com Wayland ou X11, placa com Vulkan, Docker, `mpv` e `ffmpeg`. A compilação usa a imagem
-`blood-lab:0.0.21`, montada pelo `Dockerfile` do [blood-lab](https://github.com/lucaswilliameufrasio/blood-lab).
+Para Linux de 64 bits, com `mpv` e `ffmpeg`. Os arquivos ficam nas
+[releases](https://github.com/lucaswilliameufrasio/sonoteca/releases/latest).
 
 ```sh
-./build.sh           # compila o player, o servidor e o importador
-./sonoteca           # liga o servidor e abre o player
-./sonoteca atalho    # põe no menu de aplicativos
-./sonoteca parar     # desliga o servidor; os dados ficam guardados
+curl -fsSL https://github.com/lucaswilliameufrasio/sonoteca/releases/latest/download/sonoteca-installer.sh | sh
 ```
+
+O instalador não pede senha, confere o arquivo baixado e põe a Sonoteca no menu. Rodar de novo atualiza.
+
+| Outra forma | Como |
+|---|---|
+| Ubuntu 24.04, Debian 13 ou mais novos | Baixe o `.deb` e rode `sudo apt install ./sonoteca_*_amd64.deb`, que já traz `mpv` e `ffmpeg` |
+| Sem instalar | Baixe o `.AppImage`, marque como executável e abra |
+
+Precisa de glibc 2.38, processador com AVX2 e placa com Vulkan. O banco de dados vai junto, liga quando o app abre
+e desliga quando ele fecha. Seus dados ficam em `~/.local/share/sonoteca`.
+
+Para remover a versão do instalador: `rm -r ~/.local/share/sonoteca-app ~/.local/bin/sonoteca
+~/.local/share/applications/sonoteca.desktop`. A biblioteca só some se você apagar também `~/.local/share/sonoteca`.
+
+## Usar
 
 No botão **Adicionar**, escolha pastas inteiras ou músicas avulsas. Elas podem estar em qualquer lugar, os
 arquivos não são copiados nem movidos, e a mesma janela retira o que você não quer mais. Pelo terminal:
-`./sonoteca ~/Downloads/disco /mnt/hd/musicas`.
+`sonoteca ~/Downloads/disco /mnt/hd/musicas`.
 
 ![Janela com as pastas e músicas que formam a biblioteca](docs/telas/pastas.png)
 
@@ -51,7 +63,7 @@ A cada abertura o app procura arquivos novos ou alterados. Música apagada do di
 a pasta pode estar num HD desconectado; para tirar essas faixas, com o histórico delas:
 
 ```sh
-./sonoteca importar --remover-ausentes /mnt/hd/musicas
+sonoteca importar --remover-ausentes /mnt/hd/musicas
 ```
 
 - **Capa**: a que está dentro do arquivo, ou `cover.jpg` e parecidos na pasta.
@@ -70,7 +82,7 @@ a pasta pode estar num HD desconectado; para tirar essas faixas, com o históric
 ## Como é feito
 
 Player, servidor e importador são escritos em [Blood](https://blood-lang.org). O som sai pelo `mpv` e os
-dados ficam num PostgreSQL 19. O servidor atende só em `127.0.0.1`.
+dados ficam num PostgreSQL 19 que só o app usa. Banco e servidor atendem só em `127.0.0.1`.
 
 O servidor nasceu também em Rust, com axum + sqlx e com axum + tokio-postgres, para comparar as linguagens
 num serviço de verdade. Um teste de contrato exige respostas idênticas das três versões. As rotas que vieram
@@ -93,7 +105,12 @@ com o player existem só em Blood.
 
 ### Desenvolver
 
+A compilação roda em contêiner, com a imagem `blood-lab:0.0.21`, montada pelo `Dockerfile` do
+[blood-lab](https://github.com/lucaswilliameufrasio/blood-lab).
+
 ```sh
+./build.sh && ./sonoteca                              # compila e abre
+pacote/gerar.sh                                       # gera os instaladores em dist/
 ./b blood check && ./b blood test
 demo/gerar.sh /tmp/demo && demo/api.sh /tmp/demo      # biblioteca fictícia em 127.0.0.1:8197
 demo/print.sh album escuro tela.png                   # captura uma tela sem abrir janela
@@ -128,3 +145,7 @@ rotas com banco. Nelas, a vantagem inicial do Blood vinha do sqlx. Sem banco, o 
 - A letra vem só dos seus arquivos; o app não busca na internet.
 - O Blood é pre-alpha, e a criptografia dele não foi auditada.
 - Testado em um computador só, com CachyOS, KDE e placa NVIDIA.
+
+## Licença
+
+[MIT](LICENSE). As licenças do que vai junto estão em `pacote/licencas`, `assets/fontes` e, no pacote, em `licencas/`.

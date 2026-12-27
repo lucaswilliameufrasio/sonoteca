@@ -25,7 +25,7 @@ app_up() {
   case $kind in blood) bin=$root/out/api ;; rust) bin=$root/rust/target/release/api ;; raw) bin=$root/rust/target/release/raw ;; esac
   docker rm -f mb-app >/dev/null 2>&1 || true
   docker run -d --init --name mb-app --network mb --cpuset-cpus "$APP_CPUS" --cap-drop ALL --read-only \
-    -p "127.0.0.1:$PORT:8080" -v "$bin:/api:ro" -e DATABASE_URL="postgres://music:local@mb-db:5432/music?sslmode=disable" "$@" $RUNTIME /api >/dev/null
+    -p "127.0.0.1:$PORT:8080" -v "$bin:/api:ro" -e BIND=0.0.0.0 -e DATABASE_URL="postgres://music:local@mb-db:5432/music?sslmode=disable" "$@" $RUNTIME /api >/dev/null
   i=0; until curl -fs -o /dev/null "http://127.0.0.1:$PORT/healthz"; do i=$((i + 1)); [ $i -lt 50 ] || { docker logs mb-app; return 1; }; sleep .1; done
 }
 down() { docker rm -f mb-app mb-db >/dev/null 2>&1 || true; docker network rm mb >/dev/null 2>&1 || true; }
