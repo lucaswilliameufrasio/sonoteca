@@ -3,14 +3,18 @@
 #   sonoteca                abre o player
 #   sonoteca CAMINHO...     abre e adiciona pastas ou músicas à biblioteca
 #   sonoteca importar ...   lê pastas ou músicas sem abrir (aceita --remover-ausentes)
+#   sonoteca celular [NOME] [--endereco HOST]   dá acesso a um celular e mostra o QR
+#   sonoteca celulares                 lista os celulares com acesso
+#   sonoteca celulares remover NOME    tira o acesso de um celular
+#   sonoteca servidor       deixa o servidor ligado sem abrir o player, até Ctrl+C
 #   sonoteca atalho         põe a Sonoteca no menu de aplicativos
 #   sonoteca --versao       mostra a versão
 set -eu
 self=$(readlink -f "$0"); here=$(dirname "$self")
-port=${SONOTECA_PORT:-8180}; dbport=$((port + 1))
+port=${SONOTECA_PORT:-8180}; dbport=$((port + 1)); phoneport=$((port + 2))
 data=${SONOTECA_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/sonoteca}
 bin=$here/out/pg/usr/lib/postgresql/19/bin
-export SONOTECA_URL="http://127.0.0.1:$port" SONOTECA_ASSETS="$here/assets"
+export SONOTECA_URL="http://127.0.0.1:$port" SONOTECA_ASSETS="$here/assets" SONOTECA_CELULARES="$data/celulares"
 
 die() {
   echo "sonoteca: $1" >&2
@@ -24,15 +28,28 @@ alive() { curl -fs -o /dev/null -m 2 "$SONOTECA_URL/healthz"; }
 
 stop() {
   trap - EXIT INT TERM HUP
-  [ -z "${api:-}" ] || { kill "$api" 2>/dev/null || true; wait "$api" 2>/dev/null || true; }
+  for p in ${phone:-} ${api:-}; do kill "$p" 2>/dev/null || true; wait "$p" 2>/dev/null || true; done
   pgrun pg_ctl -D "$data/banco" -m fast -w -t 30 stop >/dev/null 2>&1 || true
 }
-start() {
-  for f in api importer player; do [ -x "$here/out/$f" ] || die "Falta compilar: rode ./build.sh"; done
+# Usa o servidor que já estiver ligado, da janela ou do `sonoteca servidor`. Senão, liga um, que para
+# junto com quem ligou.
+connect() {
+  prepare
+  i=0
+  until flock -n 9; do
+    if alive; then exec 9>&-; return; fi
+    i=$((i + 1)); [ $i -lt 300 ] || die "A Sonoteca já está aberta, mas o servidor dela não respondeu."; sleep .2
+  done
+  start
+}
+prepare() {
+  for f in api celular importer player; do [ -x "$here/out/$f" ] || die "Falta compilar: rode ./build.sh"; done
   command -v curl >/dev/null || die "Instale o curl."
   mkdir -p "$data"; chmod 700 "$data"
   exec 9>"$data/trava"
-  flock -n 9 || die "A Sonoteca já está aberta."
+}
+# Só com a trava na mão.
+start() {
   # Banco que ficou ligado porque a última abertura foi morta à força.
   [ ! -s "$data/banco/postmaster.pid" ] || pgrun pg_ctl -D "$data/banco" -m fast -w -t 30 stop >/dev/null 2>&1 || true
   ! alive || die "A porta $port está ocupada por outro programa."
@@ -57,6 +74,9 @@ start() {
   until alive; do
     i=$((i + 1)); { [ $i -lt 100 ] && kill -0 "$api" 2>/dev/null; } || die "O servidor não ligou. Veja $data/servidor.log"; sleep .1
   done
+  # Só abre a porta para a rede quando há celular pareado.
+  PORT=$phoneport setpriv --pdeathsig TERM "$here/out/celular" servir 2>"$data/celular.log" 9>&- &
+  phone=$!
 }
 # Cada migração entra junto com o próprio registro: ou as duas coisas, ou nenhuma.
 migrate() {
@@ -79,13 +99,63 @@ open_player() {
     path=$(realpath -e -- "$1" 2>/dev/null) || die "Não achei $1"
     shift; set -- "$@" "$path"; n=$((n - 1))
   done
-  start
+  connect
+  exec 8>"$data/janela"
+  flock -n 8 || die "A Sonoteca já está aberta."
   LD_LIBRARY_PATH="$here/out/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$here/out/player" "$@" 9>&-
 }
 
+serve() {
+  prepare
+  flock -n 9 || { echo "A Sonoteca já está ligada. Este servidor assume quando ela fechar."; flock 9; }
+  start
+  echo "Servidor ligado. Ctrl+C desliga."
+  [ -s "$SONOTECA_CELULARES" ] || echo "Nenhum celular tem acesso ainda. Para parear: sonoteca celular"
+  while kill -0 "$api" 2>/dev/null && kill -0 "$phone" 2>/dev/null; do sleep 1 & wait $! || true; done
+  die "O servidor parou sozinho. Veja $data/servidor.log e $data/celular.log"
+}
+# Tailscale primeiro, porque funciona também fora de casa; senão, o endereço na rede local.
+address() {
+  found=$(ip -4 -o addr show dev tailscale0 2>/dev/null | sed -n '1s/.* inet \([0-9.]*\).*/\1/p')
+  [ -n "$found" ] || found=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')
+  echo "$found"
+}
+pair() {
+  name=; host=
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --endereco) [ $# -gt 1 ] || die "Faltou o endereço depois de --endereco."; host=$2; shift 2 ;;
+      --*) die "Não conheço a opção $1." ;;
+      *) name="$name${name:+ }$1"; shift ;;
+    esac
+  done
+  [ -n "$host" ] || host=$(address)
+  [ -n "$host" ] || die "Não achei o endereço deste computador na rede. Informe com --endereco."
+  case $host in *[!A-Za-z0-9.-]*) die "Use só o endereço, sem http:// nem porta: --endereco 192.168.0.10" ;; esac
+  prepare; exec 9>&-
+  phones novo "$name" "$(uname -n)" "http://$host:$phoneport"
+  echo
+  if ! alive; then echo "Para o celular conectar, deixe a Sonoteca aberta ou rode: sonoteca servidor"; return; fi
+  i=0
+  until curl -fs -o /dev/null -m 2 "http://127.0.0.1:$phoneport/healthz"; do
+    i=$((i + 1)); [ $i -lt 20 ] || die "O celular foi pareado, mas a porta $phoneport não abriu. Veja $data/celular.log"; sleep .2
+  done
+  echo "O servidor está ligado: o celular já pode conectar."
+}
+phones() { flock "$data/celulares.trava" "$here/out/celular" "$@"; }
+
 case ${1:-} in
   "") open_player ;;
-  importar) shift; need_ffmpeg; start; "$here/out/importer" "$@" ;;
+  importar) shift; need_ffmpeg; connect; "$here/out/importer" "$@" ;;
+  servidor) serve ;;
+  celular) shift; pair "$@" ;;
+  celulares)
+    prepare; exec 9>&-
+    case ${2:-} in
+      "") phones lista ;;
+      remover) shift 2; [ $# -gt 0 ] || die "Diga o nome: sonoteca celulares remover NOME"; phones remover "$*" ;;
+      *) die "Use: sonoteca celulares ou sonoteca celulares remover NOME" ;;
+    esac ;;
   atalho)
     apps=${XDG_DATA_HOME:-$HOME/.local/share}
     mkdir -p "$apps/applications" "$apps/icons/hicolor/scalable/apps"
@@ -94,6 +164,6 @@ case ${1:-} in
     sed "s|^Exec=.*|Exec=\"${APPIMAGE:-$self}\"|" "$here/pacote/sonoteca.desktop" > "$apps/applications/sonoteca.desktop"
     echo "Pronto: a Sonoteca está no menu de aplicativos." ;;
   --versao|--version) cat "$here/VERSAO" ;;
-  *) [ -e "$1" ] || { sed -n '2,7s/^# \{0,1\}//p' "$0"; exit 2; }
+  *) [ -e "$1" ] || { sed -n '2,11s/^# \{0,1\}//p' "$0"; exit 2; }
      open_player "$@" ;;
 esac
