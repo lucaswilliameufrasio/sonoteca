@@ -21,7 +21,7 @@ pub enum Done {
     Cover { album: i64, big: bool, rgba: Vec<u8>, w: u64, h: u64, tint: u32 }
     NoCover { album: i64, big: bool }
     Wave { id: i64, peaks: Vec<u8> }
-    Lyrics { id: i64, verses: Vec<Verse> }
+    Lyrics { id: i64, verses: Vec<lyrics.Verse> }
     Imported { text: str }
     Picked { paths: Vec<str>, problem: str }
     Stopped
@@ -52,7 +52,7 @@ pub fn run(job: Job, url: str) -> Done needs { std.sys.Fs, std.sys.Process, std.
         },
         .Cover { album, big } => cover(url, album, big),
         .Wave { id, path } => Done.Wave { id, peaks: wave(path) },
-        .Lyrics { id, path } => Done.Lyrics { id, verses: lyrics_of(path) },
+        .Lyrics { id, path } => Done.Lyrics { id, verses: lyrics.of(path) },
         .Import { sources } => import(sources),
         .StopImport => { stop_import(); Done.Stopped },
         .Pick { files, kde, start } => pick(files, kde, start),
@@ -141,29 +141,6 @@ pub fn peaks(pcm: [u8]) -> Vec<u8> {
     }
     [(l * 255 / top).to_u8() for l in level]
 }
-
-/// `.lrc` ao lado da música, ou a letra gravada no arquivo.
-priv fn lyrics_of(path: str) -> Vec<Verse> needs { std.sys.Fs, std.sys.Process } {
-    let ext = std.path.extension(path) ?? ""
-    let side = "${path[0..path.len - ext.len]}lrc"
-    let beside: Option<str> = try std.sys.Fs.read_text(side)
-    if beside is .Some(text) { return parse_lyrics(text) }
-    let cmd = std.sys.argv_command(["ffprobe", "-v", "error", "-show_entries", "format_tags:stream_tags", "-of", "json", "file:$path"])
-    cmd.stdout = std.sys.Stream.Capture
-    cmd.timeout_ns = 20_000_000_000
-    let out = std.sys.run_bytes(cmd, 4_194_304) catch { _ => return [] }
-    let found = std.json.decode<Probe>(std.text.from_utf8_lossy(out.stdout.view_of())) catch { _ => return [] }
-    for tag in found.format.tags.entries() {
-        let key = fold(tag.0)
-        if key.starts_with("lyrics") || key.starts_with("unsyncedlyrics") { return parse_lyrics(tag.1) }
-    }
-    []
-}
-
-@derive(std.Json)
-struct ProbeTags { tags: Map<str, str> = Map.new<str, str>() }
-@derive(std.Json)
-struct Probe { format: ProbeTags }
 
 priv const PATTERNS: str = "*.flac *.mp3 *.opus *.ogg *.m4a *.aac *.wav *.wv *.ape *.aiff"
 

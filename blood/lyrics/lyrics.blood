@@ -1,0 +1,67 @@
+/// Letra de uma música, com as mesmas regras no player e no celular.
+namespace lyrics
+
+@derive(std.Json)
+pub struct Verse { ms: i64, text: str }
+
+/// `.lrc` ao lado da música, ou a letra gravada no arquivo.
+pub fn of(path: str) -> Vec<Verse> needs { std.sys.Fs, std.sys.Process } {
+    let ext = std.path.extension(path) ?? ""
+    let side = "${path[0..path.len - ext.len]}lrc"
+    let beside: Option<str> = try std.sys.Fs.read_text(side)
+    if beside is .Some(text) { return parse(text) }
+    let cmd = std.sys.argv_command(["ffprobe", "-v", "error", "-show_entries", "format_tags:stream_tags", "-of", "json", "file:$path"])
+    cmd.stdout = std.sys.Stream.Capture
+    cmd.timeout_ns = 20_000_000_000
+    let out = std.sys.run_bytes(cmd, 4_194_304) catch { _ => return [] }
+    let found = std.json.decode<Probe>(std.text.from_utf8_lossy(out.stdout.view_of())) catch { _ => return [] }
+    for tag in found.format.tags.entries() {
+        let key = std.text.lower(tag.0)
+        if key.starts_with("lyrics") || key.starts_with("unsyncedlyrics") { return parse(tag.1) }
+    }
+    []
+}
+
+@derive(std.Json)
+struct ProbeTags { tags: Map<str, str> = Map.new<str, str>() }
+@derive(std.Json)
+struct Probe { format: ProbeTags }
+
+/// `[mm:ss.cc]verso` em ordem de tempo. Sem marca de tempo, os versos vêm com `ms = -1`.
+pub fn parse(text: str) -> Vec<Verse> {
+    let timed: Vec<Verse> = []
+    let plain: Vec<Verse> = []
+    for raw in std.text.lines(text) {
+        let rest = std.text.trim(raw)
+        let stamps: Vec<i64> = []
+        let tag = false
+        while rest.starts_with("[") {
+            let end = std.text.find(rest, "]") catch { _ => break }
+            if stamp(rest[1..end]) is .Some(ms) { stamps.push(ms) } else { tag = true }
+            rest = std.text.trim(rest[end + 1..rest.len])
+        }
+        for ms in stamps { timed.push(Verse { ms, text: rest.clone() }) }
+        if stamps.len() == 0 && !(tag && rest == "") { plain.push(Verse { ms: -1, text: rest.clone() }) }
+    }
+    if timed.len() == 0 {
+        while plain.len() > 0 && plain[plain.len() - 1].text == "" { let _ = try plain.pop() }
+        return plain
+    }
+    timed.sort_by { (a: Verse, b: Verse) -> std.Ordering => a.ms.cmp(b.ms) }
+    timed
+}
+
+/// `01:23.45` em milissegundos.
+priv fn stamp(text: str) -> Option<i64> {
+    let pair = std.text.split_once(text, ":") catch { _ => return .None }
+    let min = std.text.parse_i64(pair.before) catch { _ => return .None }
+    let whole = pair.after.clone()
+    let part: i64 = 0
+    if (try std.text.split_once(pair.after, ".")) is .Ok(p) {
+        whole = p.before.clone()
+        let n = std.text.parse_i64(p.after) catch { _ => return .None }
+        part = if p.after.len == 1 { n * 100 } else if p.after.len == 2 { n * 10 } else { n }
+    }
+    let sec = std.text.parse_i64(whole) catch { _ => return .None }
+    .Some(min * 60_000 + sec * 1_000 + part)
+}

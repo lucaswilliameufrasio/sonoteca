@@ -59,8 +59,6 @@ pub struct Line { kind: LineKind, at: u64 = 0, n: u64 = 0, y: f32 = 0.0, h: f32 
 @derive(Copy)
 pub struct Place { page: Page, scroll: f32 }
 
-pub struct Verse { ms: i64, text: str }
-
 @derive(Copy, Eq, Show)
 pub enum Library { Waiting, Ready, Offline }
 
@@ -172,7 +170,7 @@ pub struct State {
     covers: Map<i64, Cover> = Map.new<i64, Cover>()
     wave: Vec<u8> = []
     wave_of: i64 = 0
-    verses: Vec<Verse> = []
+    verses: Vec<lyrics.Verse> = []
     verses_of: i64 = 0
     todo: Vec<Do> = []
 }
@@ -225,47 +223,8 @@ pub fn Auto.name(a: Auto) -> str {
     match a { .Most => "Mais tocadas", .Month => "Adicionadas este mês", .Never => "Nunca ouvidas" }
 }
 
-/// `[mm:ss.cc]verso` em ordem de tempo. Sem marca de tempo, os versos vêm com `ms = -1`.
-pub fn parse_lyrics(text: str) -> Vec<Verse> {
-    let timed: Vec<Verse> = []
-    let plain: Vec<Verse> = []
-    for raw in std.text.lines(text) {
-        let rest = std.text.trim(raw)
-        let stamps: Vec<i64> = []
-        let tag = false
-        while rest.starts_with("[") {
-            let end = std.text.find(rest, "]") catch { _ => break }
-            if stamp(rest[1..end]) is .Some(ms) { stamps.push(ms) } else { tag = true }
-            rest = std.text.trim(rest[end + 1..rest.len])
-        }
-        for ms in stamps { timed.push(Verse { ms, text: rest.clone() }) }
-        if stamps.len() == 0 && !(tag && rest == "") { plain.push(Verse { ms: -1, text: rest.clone() }) }
-    }
-    if timed.len() == 0 {
-        while plain.len() > 0 && plain[plain.len() - 1].text == "" { let _ = try plain.pop() }
-        return plain
-    }
-    timed.sort_by { (a: Verse, b: Verse) -> std.Ordering => a.ms.cmp(b.ms) }
-    timed
-}
-
-/// `01:23.45` em milissegundos.
-priv fn stamp(text: str) -> Option<i64> {
-    let pair = std.text.split_once(text, ":") catch { _ => return .None }
-    let min = std.text.parse_i64(pair.before) catch { _ => return .None }
-    let whole = pair.after.clone()
-    let part: i64 = 0
-    if (try std.text.split_once(pair.after, ".")) is .Ok(p) {
-        whole = p.before.clone()
-        let n = std.text.parse_i64(p.after) catch { _ => return .None }
-        part = if p.after.len == 1 { n * 100 } else if p.after.len == 2 { n * 10 } else { n }
-    }
-    let sec = std.text.parse_i64(whole) catch { _ => return .None }
-    .Some(min * 60_000 + sec * 1_000 + part)
-}
-
 /// Verso que está sendo cantado, se a letra tem tempo.
-pub fn verse_at(verses: Vec<Verse>, ms: i64) -> Option<u64> {
+pub fn verse_at(verses: Vec<lyrics.Verse>, ms: i64) -> Option<u64> {
     let found: Option<u64> = .None
     for i in 0..verses.len() {
         if verses[i].ms < 0 || verses[i].ms > ms { break }

@@ -1,0 +1,2 @@
+/// Letra das músicas: `.lrc` ao lado do arquivo ou a gravada nele.
+Package { name: "lyrics" }

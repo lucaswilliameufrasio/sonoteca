@@ -122,16 +122,11 @@ test "voltar devolve a página e a rolagem" {
     assert s.scroll == 100.0
 }
 
-test "letra com tempo e sem tempo" {
-    let v = parse_lyrics("[ar:Lia]\n[00:12.50]segundo\n[00:01.00][00:20]primeiro\n")
-    assert v.len() == 3
-    assert v[0].text == "primeiro"
-    assert v[1].ms == 12_500
+test "verso que está sendo cantado" {
+    let v: Vec<lyrics.Verse> = [lyrics.Verse { ms: 1_000, text: "um" }, lyrics.Verse { ms: 12_500, text: "dois" }]
     assert verse_at(v, 13_000) == .Some(1)
     assert verse_at(v, 500) == .None
-    let p = parse_lyrics("um\n\ndois\n\n")
-    assert p.len() == 3
-    assert verse_at(p, 9_000) == .None
+    assert verse_at([lyrics.Verse { ms: -1, text: "sem tempo" }], 9_000) == .None
 }
 
 test "biblioteca nova mantém a faixa que está tocando" {

@@ -1,0 +1,11 @@
+namespace lyrics
+
+test "letra com tempo e sem tempo" {
+    let v = parse("[ar:Lia]\n[00:12.50]segundo\n[00:01.00][00:20]primeiro\n")
+    assert v.len() == 3
+    assert v[0].text == "primeiro"
+    assert v[1].ms == 12_500
+    let p = parse("um\n\ndois\n\n")
+    assert p.len() == 3
+    assert p[0].ms == -1
+}
