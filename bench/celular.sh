@@ -15,6 +15,8 @@ my() { curl -s -m 60 -H "Authorization: Bearer $token" "$@"; }
 mycode() { code -H "Authorization: Bearer $token" "$@"; }
 sum() { sha256sum | cut -d' ' -f1; }
 until_ok() { for _ in $(seq 150); do "$@" >/dev/null 2>&1 && return; sleep .2; done; echo "FALHOU: esperei demais por: $*"; exit 1; }
+# Processos que usam a pasta deste teste, para não contar os de outra Sonoteca aberta.
+mine() { grep -lszxF "SONOTECA_CELULARES=$SONOTECA_DATA/celulares" /proc/[0-9]*/environ 2>/dev/null || true; }
 open() { ss -Hltn "sport = :$((port + 2))" | wc -l; }
 pair() { "$app" celular "$1" --endereco 127.0.0.1 > "$work/par.txt"; awk '/Token/ { print $2 }' "$work/par.txt"; }
 
@@ -57,6 +59,7 @@ is "sem token, com corpo de 900 KB" "$(head -c 900000 /dev/zero | code -XPOST --
 is "rotas fora do contrato" "$(for p in /tracks/1 /tracks/1/path /history /search?q=a / /tracks/0/audio /tracks/../library /tracks/1/audio/.. /tracks/%31/audio /../../etc/passwd; do mycode --path-as-is "$u$p"; done)" "$(printf '404%.0s' {1..10})"
 is "gravar faixa, capa e apagar faixa" "$(mycode -XPOST -d '{}' $u/tracks)$(mycode -XPUT -d x $u/tracks/1/cover)$(mycode -XDELETE $u/tracks/1)" 404404404
 is "cabeçalho grande demais" "$(mycode -H "X: $(head -c 9000 /dev/zero | tr '\0' a)" $u/library)" 431
+is "corpo sem tamanho" "$(mycode -XPOST -H 'Transfer-Encoding: chunked' -d '{}' $u/playlists)" 411
 is "corpo grande demais" "$(head -c 1100000 /dev/zero | mycode -XPOST --data-binary @- $u/playlists)" 413
 
 echo "- áudio"
@@ -96,7 +99,7 @@ is "editar e apagar lista" "$(mycode -XPUT -d "{\"name\":\"Só uma\",\"tracks\":
 is "lista com corpo inválido" "$(mycode -XPOST -d '{' $u/playlists)" 400
 
 echo "- abuso e memória"
-pid=$(pgrep -f "^$root/out/celular servir" | head -1); mem() { awk "/^$1/ { print \$2 }" /proc/"$pid"/status; }
+pid=$(ss -Hltnp "sport = :$((port + 2))" | sed -n 's/.*pid=\([0-9]*\).*/\1/p'); mem() { awk "/^$1/ { print \$2 }" /proc/"$pid"/status; }
 before=$(mem VmRSS)
 python3 -I - $((port + 2)) > "$work/abuso.txt" <<'P' & abuse=$!
 import socket, sys, time
@@ -144,7 +147,11 @@ is "nenhum token nos registros" "$(cat "$SONOTECA_DATA"/*.log "$work/servidor.tx
 
 echo "- desligar"
 token=$(pair Outro)
-kill -INT $server 2>/dev/null; kill $server; wait $server || true; server=
-is "nada continua ligado" "$(pgrep -fc "$SONOTECA_DATA|^$root/out/(api|celular)" || true)$(ss -Hltn "sport >= :$port and sport <= :$((port + 2))" | wc -l)" 00
+is "servidor, celular e banco são deste teste" "$([ "$(mine | wc -l)" -ge 3 ] && echo sim)" sim
+kill $server; wait $server || true; server=
+names() { for f in $(mine); do cat "${f%environ}comm" 2>/dev/null || true; done | sort -u | paste -sd,; }
+left=$(names); is "para na hora; só pode sobrar o sleep de 1 segundo do script" "${left#sleep}" ""
+sleep 1.2
+is "nada continua ligado" "$(names)$(ss -Hltn "sport >= :$port and sport <= :$((port + 2))" | wc -l)" 0
 is "pareamento continua na próxima vez" "$("$app" celulares | cut -d, -f1)" Outro
 echo "tudo certo"
