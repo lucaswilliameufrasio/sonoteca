@@ -197,7 +197,7 @@ rotas com banco. Nelas, a vantagem inicial do Blood vinha do sqlx. Sem banco, o 
 - A letra vem só dos seus arquivos; o app não busca na internet.
 - O Blood é pre-alpha, e a criptografia dele não foi auditada.
 - O uso de verdade foi em um computador só: Linux x86_64 com CachyOS, KDE e placa NVIDIA.
-- Linux arm64 e Mac foram testados só nas máquinas do GitHub Actions, sem saída de som e sem ninguém usando. O teste importa músicas,
+- Linux arm64 (Ubuntu 24.04) e Mac (macOS 15) foram testados só nas máquinas do GitHub Actions, sem saída de som e sem ninguém usando. O teste importa músicas,
   abre a janela, toca, conta a ouvida, atende um celular simulado e confere que nada fica ligado. No Linux arm64, a tela foi desenhada pelo processador, sem placa de vídeo.
 - No Mac, ninguém testou ainda a escolha de pastas, os pedidos de permissão, o bloqueio da primeira abertura e o som. Não há versão para Mac com Intel.
 - No Mac, os menus do sistema, como "Quit" e "Edit", aparecem em inglês. Feche a Sonoteca antes de desligar ou sair da conta:
