@@ -56,6 +56,10 @@ struct PlaylistRow { id: i64, name: str, tracks: str }
 @derive(std.Json)
 pub struct Located { path: str }
 
+/// Ouvida que o celular pode reenviar: `id` é um UUID dele e `at` é quando tocou, em milissegundos.
+@derive(std.Json)
+pub struct Heard { id: str, at: i64 }
+
 @derive(std.Json)
 pub struct Counted { play_count: i64 }
 
@@ -76,9 +80,13 @@ pub fn history() -> Vec<Play> needs { sql.Db } fails { sql.Error } {
     sql"SELECT p.id, p.track_id, t.title, a.name AS artist, (extract(epoch FROM p.played_at) * 1000)::bigint AS played_at_ms FROM plays p JOIN tracks t ON t.id = p.track_id JOIN albums l ON l.id = t.album_id JOIN artists a ON a.id = l.artist_id ORDER BY p.id DESC LIMIT 50".query_as<Play>()?
 }
 
-/// Soma uma execução e guarda no histórico, na mesma instrução. `None` se a faixa não existe.
-pub fn play(id: i64) -> Option<Counted> needs { sql.Db } fails { sql.Error } {
-    let .Some(play_count) = sql"WITH t AS (UPDATE tracks SET play_count = play_count + 1, last_played_at = now() WHERE id = $id RETURNING id, play_count), p AS (INSERT INTO plays (track_id) SELECT id FROM t) SELECT play_count FROM t".scalar_opt<i64>()? else { return .None }
+/// Conta uma execução e guarda no histórico, na mesma instrução. `None` se a faixa não existe.
+///
+/// Com `heard`, um `id` já guardado não conta de novo: quem reenvia ao mesmo tempo espera o primeiro no
+/// índice único. A hora informada não passa da de agora, e `last_played_at` nunca volta.
+pub fn play(id: i64, heard: Option<Heard> = .None) -> Option<Counted> needs { sql.Db } fails { sql.Error } {
+    let (at, key): (Option<i64>, Option<str>) = match heard { .Some(h) => (.Some(h.at), .Some(h.id.clone())), .None => (.None, .None) }
+    let .Some(play_count) = sql"WITH p AS (INSERT INTO plays (track_id, played_at, client_id) SELECT id, least(now(), to_timestamp(least($at::bigint, 253402300799999) / 1000.0)), $key::text::uuid FROM tracks WHERE id = $id ON CONFLICT (client_id) WHERE client_id IS NOT NULL DO NOTHING RETURNING track_id, played_at), t AS (UPDATE tracks SET play_count = play_count + 1, last_played_at = greatest(last_played_at, p.played_at) FROM p WHERE tracks.id = p.track_id RETURNING tracks.play_count) SELECT coalesce(t.play_count, tracks.play_count) FROM tracks LEFT JOIN t ON true WHERE tracks.id = $id".scalar_opt<i64>()? else { return .None }
     .Some(Counted { play_count })
 }
 
@@ -199,7 +207,14 @@ priv fn answer(route: u32, req: http.Request) -> http.Response needs { sql.Db } 
         return match located(id)? { .Some(l) => http.Response.json(200, l), .None => empty(404) }
     }
     if route == PLAY {
-        return match play(id)? { .Some(c) => http.Response.json(200, c), .None => empty(404) }
+        let heard: Option<Heard> = .None
+        if req.body_bytes().len > 0 {
+            let h = req.json<Heard>() catch { _ => return empty(400) }
+            let _ = std.Uuid.parse(h.id) catch { _ => return empty(400) }
+            if h.at <= 0 { return empty(400) }
+            heard = .Some(h)
+        }
+        return match play(id, heard)? { .Some(c) => http.Response.json(200, c), .None => empty(404) }
     }
     empty(404)
 }

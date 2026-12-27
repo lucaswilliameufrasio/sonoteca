@@ -2,6 +2,7 @@
 use api::*;
 use axum::{
     Json, Router,
+    body::Bytes,
     extract::{DefaultBodyLimit, Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
@@ -10,6 +11,7 @@ use axum::{
 use sqlx::{PgPool, postgres::PgPoolOptions};
 
 enum Failure {
+    BadBody,
     NotFound,
     Db(sqlx::Error),
 }
@@ -23,6 +25,7 @@ impl From<sqlx::Error> for Failure {
 impl IntoResponse for Failure {
     fn into_response(self) -> Response {
         match self {
+            Self::BadBody => StatusCode::BAD_REQUEST.into_response(),
             Self::NotFound => StatusCode::NOT_FOUND.into_response(),
             Self::Db(e) => {
                 eprintln!("erro no banco: {e}");
@@ -58,8 +61,9 @@ async fn history(State(db): State<PgPool>) -> Reply<Vec<Play>> {
     Ok(Json(rows))
 }
 
-async fn play(State(db): State<PgPool>, Path(id): Path<i64>) -> Reply<Counted> {
-    let count: Option<i64> = sqlx::query_scalar(PLAY).bind(id).fetch_optional(&db).await?;
+async fn play(State(db): State<PgPool>, Path(id): Path<i64>, body: Bytes) -> Reply<Counted> {
+    let (at, key) = heard(&body).ok_or(Failure::BadBody)?;
+    let count: Option<i64> = sqlx::query_scalar(PLAY).bind(id).bind(at).bind(key).fetch_optional(&db).await?;
     count.map(|play_count| Json(Counted { play_count })).ok_or(Failure::NotFound)
 }
 

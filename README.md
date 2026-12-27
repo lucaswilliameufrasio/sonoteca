@@ -128,7 +128,8 @@ outro programa, que confere o token e só aceita as rotas do app.
 
 O servidor nasceu também em Rust, com axum + sqlx e com axum + tokio-postgres, para comparar as linguagens
 num serviço de verdade. Um teste de contrato exige respostas idênticas das três versões. As rotas que vieram
-com o player existem só em Blood.
+com o player existem só em Blood. A medição é anterior ao corpo opcional de `POST /tracks/{id}/plays`: a
+consulta dessa rota mudou nas três versões e não foi medida de novo.
 
 | Rota | O que faz |
 |---|---|
@@ -137,7 +138,7 @@ com o player existem só em Blood.
 | `GET /artists/{id}/tracks` | Até 200 faixas do artista |
 | `GET /search?q=` | Até 50 faixas com o texto no título |
 | `GET /history` | Últimas 50 execuções |
-| `POST /tracks/{id}/plays` | Registra uma execução |
+| `POST /tracks/{id}/plays` | Registra uma execução. Corpo opcional `{"id","at"}`, para reenviar sem contar de novo |
 | `POST /tracks` | Cria ou atualiza uma faixa pelo caminho do arquivo |
 | `GET /library` | Biblioteca inteira de uma vez, para o player |
 | `GET` e `PUT /albums/{id}/cover` | Capa do álbum |

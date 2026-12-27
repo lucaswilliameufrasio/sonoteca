@@ -94,6 +94,19 @@ album=$(my $u/library | jq '[.albums[]|select(.has_cover)][0].id'); bare=$(my $u
 is "capa, e álbum sem capa" "$(my -w '%{content_type}' $u/albums/$album/cover -o "$work/capa.jpg")$(file -b --mime-type "$work/capa.jpg")$(mycode $u/albums/$bare/cover)" image/jpegimage/jpeg404
 is "curtir no celular aparece no computador" "$(mycode -XPUT $u/tracks/$id/like)$(curl -s $local/library | jq ".tracks[]|select(.id==$id).liked")$(mycode -XDELETE $u/tracks/$id/like)$(mycode -XPUT $u/tracks/99999/like)" 204true204404
 is "ouvida" "$(mycode -XPOST $u/tracks/$id/plays)$(my $u/library | jq ".tracks[]|select(.id==$id).play_count")$(mycode -XPOST $u/tracks/99999/plays)" 2041404
+# Uma ouvida com identificação própria: o celular pode reenviar sem contar de novo.
+play() { mycode -XPOST -d "$1" $u/tracks/$timed/plays; }
+heard() { my $u/library | jq -c ".tracks[]|select(.id==$timed)|[.play_count,.last_played_ms]"; }
+key=0b9f3c52-6d1e-4c7a-9a55-3f0c8e1d2a77; at=1790000000123
+body() { echo "{\"id\":\"${1}${key:1}\",\"at\":$2}"; }
+is "ouvida com id e hora" "$(play "$(body 0 $at)")$(heard)" "204[1,$at]"
+is "id repetido não conta de novo, nem em maiúsculas ou em outra faixa" "$(play "$(body 0 $((at + 5)))")$(play "{\"id\":\"${key^^}\",\"at\":$at}")$(mycode -XPOST -d "$(body 0 $at)" $u/tracks/$id/plays)$(heard)$(my $u/library | jq ".tracks[]|select(.id==$id).play_count")" "204204204[1,$at]1"
+is "20 reenvios ao mesmo tempo contam uma vez" "$(for _ in $(seq 20); do play "$(body 1 $((at + 1000)))" & done; wait 2>/dev/null)$(heard)" "$(printf '204%.0s' {1..20})[2,$((at + 1000))]"
+is "ouvida antiga conta, mas não volta a data" "$(play "$(body 2 $((at - 1000)))")$(heard)" "204[3,$((at + 1000))]"
+is "corpo inválido" "$(for b in '{' '{}' '[]' ' ' "{\"id\":\"$key\"}" "{\"at\":$at}" "{\"id\":\"abc\",\"at\":$at}" "$(body 3 0)" "$(body 3 -5)" "$(body 3 "\"$at\"")" "$(body 3 1.5)"; do play "$b"; done)$(heard)" "$(printf '400%.0s' {1..11})[3,$((at + 1000))]"
+is "id novo em faixa que não existe" "$(mycode -XPOST -d "$(body 3 $at)" $u/tracks/99999/plays)" 404
+is "hora no futuro vira a de agora" "$(play "$(body 3 9223372036854775807)")$(heard | jq -c --argjson now "$(date +%s%3N)" '[.[0], .[1] <= $now + 1000, .[1] > $now - 60000]')" "204[4,true,true]"
+is "20 ouvidas sem corpo ao mesmo tempo contam 20" "$(for _ in $(seq 20); do mycode -XPOST $u/tracks/$timed/plays & done; wait 2>/dev/null)$(heard | jq '.[0]')" "$(printf '204%.0s' {1..20})24"
 is "criar lista" "$(mycode -XPOST -H 'content-type: application/json' -d "{\"name\":\"Domingo à noite\",\"tracks\":[$id,$timed]}" $u/playlists)$(my $u/library | jq -c '.playlists')" "204[{\"id\":1,\"name\":\"Domingo à noite\",\"tracks\":[$id,$timed]}]"
 is "editar e apagar lista" "$(mycode -XPUT -d "{\"name\":\"Só uma\",\"tracks\":[$timed]}" $u/playlists/1)$(my $u/library | jq -c '.playlists[0].tracks')$(mycode -XDELETE $u/playlists/1)$(mycode -XDELETE $u/playlists/1)" "204[$timed]204404"
 is "lista com corpo inválido" "$(mycode -XPOST -d '{' $u/playlists)" 400

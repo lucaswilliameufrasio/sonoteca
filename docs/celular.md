@@ -33,7 +33,7 @@ IDs são inteiros positivos. Rota ou método fora da tabela responde 404. `PUT`,
 | `GET /tracks/{id}/audio` | O arquivo original. Aceita `Range` (206) e `HEAD`. 404 se o arquivo sumiu |
 | `GET /tracks/{id}/lyrics` | `{"verses":[{"ms":12340,"text":"..."}]}`. `ms` é -1 quando a letra não tem tempo; lista vazia quando não há letra |
 | `GET /albums/{id}/cover` | JPEG, até 2 MB. 404 sem capa |
-| `POST /tracks/{id}/plays` | Conta uma ouvida: depois da metade da música ou de 4 minutos |
+| `POST /tracks/{id}/plays` | Conta uma ouvida: depois da metade da música ou de 4 minutos. Corpo opcional, abaixo |
 | `PUT` e `DELETE /tracks/{id}/like` | Curtir e descurtir |
 | `POST /playlists` | Corpo `{"name":"Domingo","tracks":[1,2]}` |
 | `PUT /playlists/{id}` | Mesmo corpo; troca nome e faixas de uma vez |
@@ -56,6 +56,24 @@ IDs são inteiros positivos. Rota ou método fora da tabela responde 404. `PUT`,
 - Álbuns vêm por artista; faixas, por álbum e número. `year` e `number` 0 querem dizer desconhecido.
 - `path` é só para o computador. O app não mostra nem usa.
 - Mudanças feitas em outro aparelho aparecem quando o app busca a biblioteca de novo.
+
+## Ouvidas
+
+`POST /tracks/{id}/plays` sem corpo conta uma ouvida agora. Para poder reenviar, mande:
+
+```json
+{ "id": "0b9f3c52-6d1e-4c7a-9a55-3f0c8e1d2a77", "at": 1798335091820 }
+```
+
+- Os dois campos são obrigatórios. `id` é um UUID criado pelo celular para cada ouvida, com hífens; maiúsculas e
+  minúsculas valem igual. `at` é quando tocou, em milissegundos desde 1970: inteiro maior que zero.
+- Um `id` repetido não conta de novo e responde 204, mesmo com reenvios ao mesmo tempo, com outro `at`, em outra
+  faixa ou depois de o servidor reiniciar.
+- `at` vira a hora da ouvida. `last_played_ms` só avança: uma ouvida antiga conta, mas não o faz voltar. Hora no
+  futuro vira a de agora.
+- Corpo inválido responde 400, e a ouvida não conta. Faixa que não existe responde 404. Nos dois casos, reenviar
+  não adianta. Em 401, 502, 500 ou sem resposta, guarde a ouvida e reenvie com o mesmo `id`.
+- O servidor guarda os `id` com o histórico, sem prazo. Eles só saem quando a faixa sai da biblioteca.
 
 ## Áudio
 

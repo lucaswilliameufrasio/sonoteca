@@ -31,5 +31,6 @@ is "música avulsa pega a capa da pasta" "$(lib '[.albums[]|select(.title=="Km 3
 is "caminho sem acesso não apaga nada" "$("$root/out/importer" --remover-ausentes "$music/hd-desligado" 2>/dev/null)" "0 faixas lidas, 0 sem mudança, 0 com problema, 0 sem arquivo, 0 removidas, 1 sem acesso"
 rm -rf "${music:?}"/*; is "pasta vazia não apaga a biblioteca" "$("$root/out/importer" --remover-ausentes "$music")" "0 faixas lidas, 0 sem mudança, 0 com problema, 16 sem arquivo, 0 removidas"
 is "apagar lista" "$(code -XDELETE $u/playlists/1)$(lib '.playlists')" '204[]'
-docker exec -i mb-db psql -qX -v ON_ERROR_STOP=1 -U music < "$root/migrations/20261224180000_add_player_data.down.sql"
-docker exec -i mb-db psql -qX -v ON_ERROR_STOP=1 -U music < "$root/migrations/20261224180000_add_player_data.up.sql" && echo "ok: migração desce e sobe"
+migration() { docker exec -i mb-db psql -qX -v ON_ERROR_STOP=1 -U music < "$root/migrations/$1.sql"; }
+migration 20261227021500_add_play_client_id.down; migration 20261224180000_add_player_data.down
+migration 20261224180000_add_player_data.up; migration 20261227021500_add_play_client_id.up; echo "ok: migrações descem e sobem"
