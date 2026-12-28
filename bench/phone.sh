@@ -149,7 +149,10 @@ less "memória durante os 8 envios, em KB; antes era $before" "$during" 65536
 
 echo "- computador e celular juntos"
 is "a janela abre com o servidor já ligado" "$(SONOTECA_SCENE=album SONOTECA_AO=null SONOTECA_SHOT=$work/tela.png timeout 60 "$app" >/dev/null 2>&1; echo $?)$(file -b --mime-type "$work/tela.png")" 0image/png
-is "abrir põe o atalho com o ícone no menu" "$(sed -n 's/^Exec=//p' "$XDG_DATA_HOME/applications/sonoteca.desktop")$(ls "$XDG_DATA_HOME/icons/hicolor/scalable/apps")" "\"$app\"sonoteca.svg"
+# Com o .deb instalado, o sistema já tem um atalho, e o app não cria outro.
+want="\"$app\"sonoteca.svg"
+for d in $(printf '%s' "${XDG_DATA_DIRS:-/usr/local/share:/usr/share}" | tr : ' '); do [ ! -e "$d/applications/sonoteca.desktop" ] || want=; done
+is "abrir põe o atalho com o ícone no menu, se o sistema não tem um" "$(sed -n 's/^Exec=//p' "$XDG_DATA_HOME/applications/sonoteca.desktop" 2>/dev/null)$(ls "$XDG_DATA_HOME/icons/hicolor/scalable/apps" 2>/dev/null)" "$want"
 is "fechar a janela não desliga o servidor" "$(mycode $u/library)$(kill -0 $server && echo vivo)" 200vivo
 is "importar com o servidor ligado" "$("$app" import "$demo/Trio Asfalto" | cut -d, -f1)$(my $u/library | jq '[.albums[]|select(.title=="Km 300")]|length')" "5 faixas lidas1"
 other=$(pair "Tablet")
