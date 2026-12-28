@@ -45,3 +45,37 @@ test "faixa de outra pasta não conta como ausente" {
     assert inside("/m/a.mp3", "/m/a.mp3")
     assert !inside("/m/rock", "/m/rock 2/a.mp3")
 }
+
+test "leitura do resumo do ebur128" {
+    let said = "  Integrated loudness:\n    I:         -14.6 LUFS\n    Threshold: -25.0 LUFS\n  True peak:\n    Peak:        2.5 dBFS\n"
+    assert reading(said, "I:") == .Some(-14.6)
+    assert reading(said, "Peak:") == .Some(2.5)
+    assert reading("    Peak:       -inf dBFS", "Peak:") == .None
+}
+
+/// Faixas com som até `top` Hz, com queda de `slope` dB por kHz.
+priv fn noise(top: u64, slope: f64) -> Vec<f64> {
+    let bands: Vec<f64> = []
+    for k in 0..44u64 { bands.push(if k * 500 < top { 0.0 - slope * k.to_f64() / 2.0 } else { -110.0 }) }
+    bands
+}
+
+test "corte repentino é achado, e queda natural não" {
+    assert cutoff(noise(16_000, 2.0)) == 16_000
+    assert cutoff(noise(11_000, 1.0)) == 11_000
+    assert cutoff(noise(22_000, 1.0)) == 0
+    assert cutoff(noise(22_000, 6.0)) == 0
+    assert cutoff([-90.0 for _ in 0..44u64]) == 0
+}
+
+test "o espectro de um seno fica na faixa dele" {
+    let pcm = std.bytes.Bytes.with_capacity(40_000)
+    for i in 0..8_192u64 {
+        let bits = std.f32.to_bits(std.f64.sin(2.0 * std.f64.PI * 5_250.0 * i.to_f64() / 44_100.0).to_f32())
+        for shift in [0u32, 8, 16, 24] { pcm.push_byte(((bits >> shift) & 0xff).to_u8()) }
+    }
+    let power = [0.0 for _ in 0..1_025u64]
+    let bands = bands_of(power, add_spectrum(pcm.view_of(), mut power))
+    assert bands[10] > bands[9] + 20.0
+    assert bands[10] > bands[12] + 20.0
+}

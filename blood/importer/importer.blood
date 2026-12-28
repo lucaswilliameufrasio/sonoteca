@@ -5,6 +5,8 @@
 /// `--remove-missing`, tira da biblioteca as faixas da pasta cujo arquivo sumiu, junto com o
 /// histórico delas. Caminho que não abre, como um HD desligado, é pulado e não perde nada. Os
 /// arquivos nunca são tocados.
+///
+/// `importer --measure` fica ligado e mede o som das faixas novas; ver `measure.blood`.
 namespace importer
 
 priv const AUDIO: [str; 10] = ["flac", "mp3", "opus", "ogg", "m4a", "aac", "wav", "wv", "ape", "aiff"]
@@ -270,7 +272,9 @@ priv fn import(url: str, roots: Vec<str>, remove_missing: bool) -> u8 needs { st
 pub fn main() -> u8 fails { std.sys.IoError } {
     // O backend roda no próprio computador, sem TLS.
     provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        let url = std.sys.Env.var("SONOTECA_URL") ?? "http://127.0.0.1:8180"
         let first = std.sys.Env.arg(0) ?? ""
+        if first == "--measure" { measure_forever(url) }
         let remove_missing = first == "--remove-missing" || first == "--remover-ausentes"
         let here = std.sys.Env.var("PWD") ?? ""
         let roots: Vec<str> = []
@@ -283,7 +287,6 @@ pub fn main() -> u8 fails { std.sys.IoError } {
             std.sys.Stdio.eprintln("uso: importer [--remove-missing] CAMINHO...")
             return 2
         }
-        let url = std.sys.Env.var("SONOTECA_URL") ?? "http://127.0.0.1:8180"
         try { import(url, roots, remove_missing)? } catch {
             std.sys.IoError { kind, path, .. } => {
                 std.sys.Stdio.eprintln("erro ao ler $path: $kind")

@@ -12,7 +12,7 @@ from fontTools.pens.recordingPen import DecomposingRecordingPen
 from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.pens.boundsPen import BoundsPen
 
-LINE = "house disc-3 mic-vocal music heart search shuffle skip-back skip-forward repeat repeat-1 volume-2 volume-x list-music play pause plus ellipsis clock-3 sun moon chevron-down captions refresh-cw x check triangle-alert folder-open trash-2 pencil arrow-left".split()
+LINE = "house disc-3 mic-vocal music heart search shuffle skip-back skip-forward repeat repeat-1 volume-2 volume-x list-music play pause plus ellipsis clock-3 sun moon chevron-down captions refresh-cw x check triangle-alert folder-open trash-2 pencil arrow-left sliders-vertical".split()
 FULL = ["heart", "play", "pause", "skip-back", "skip-forward"]
 
 font, info = TTFont(sys.argv[1]), json.load(open(sys.argv[2]))

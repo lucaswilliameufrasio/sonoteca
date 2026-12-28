@@ -47,8 +47,8 @@ test "tocar abre a faixa e deixa a próxima pronta" {
     s.update(.PlayAlbum(10))
     let lines = sent(mut s)
     assert lines.len() == 3
-    assert lines[0] == "{\"command\":[\"loadfile\",\"/m/1.flac\",\"replace\"],\"request_id\":5}"
-    assert lines[2] == "{\"command\":[\"loadfile\",\"/m/2.flac\",\"append\"],\"request_id\":0}"
+    assert lines[0] == "{\"command\":[\"loadfile\",\"/m/1.flac\",\"replace\",-1,{\"af\":\"\"}],\"request_id\":5}"
+    assert lines[2] == "{\"command\":[\"loadfile\",\"/m/2.flac\",\"append\",-1,{\"af\":\"\"}],\"request_id\":0}"
 }
 
 test "fim da faixa avança, e aviso atrasado do mpv não pula faixa" {
@@ -206,4 +206,45 @@ test "retirar pasta no meio da leitura interrompe e depois limpa" {
     s.tracks[0].path = "/certa/a.mp3"
     s.sweep()
     assert s.reading && s.gone.len() == 0
+}
+
+priv fn near(a: f64, b: f64) -> bool { std.f64.abs(a - b) < 0.01 }
+
+test "volume automático baixa a alta e só sobe a baixa até o pico" {
+    let flat = preset(0)
+    assert near(gain_of(true, flat, .Some(-6.6), .Some(2.4)), -7.4)
+    assert near(gain_of(true, flat, .Some(-21.5), .Some(-6.3)), 5.3)
+    // Pico já no limite: não sobe, e também não baixa.
+    assert gain_of(true, flat, .Some(-16.0), .Some(0.5)) == 0.0
+    assert gain_of(false, flat, .Some(-6.6), .Some(2.4)) == 0.0
+    assert gain_of(true, flat, .None, .None) == 0.0
+}
+
+test "equalizador reserva espaço para não distorcer" {
+    assert boost(preset(0)) == 0.0
+    assert boost([0, 0, -6, 0, 0]) < 0.01
+    let up = boost(preset(1))
+    assert up > 5.0 && up < 7.0
+    assert near(gain_of(false, preset(1), .None, .None), -1.0 - up)
+    // A música alta já desceu mais do que o espaço que o equalizador pede.
+    assert near(gain_of(true, preset(1), .Some(-4.0), .Some(0.0)), -10.0)
+}
+
+test "som muda na hora, na faixa atual e na próxima" {
+    let s = sample()
+    s.update(.PlayAlbum(10))
+    let _ = sent(mut s)
+    s.measured([Measured { id: 2, loudness_lufs: .Some(-8.0), peak_dbtp: .Some(1.0), cutoff_hz: 16_000, at_ms: 9 }])
+    let lines = sent(mut s)
+    assert lines.len() == 2
+    assert std.text.contains(lines[1], "\"af\":\"lavfi=[aformat=sample_fmts=fltp,volume=-6.00dB]\"")
+    assert s.weak == 1 && s.unmeasured == 5 && s.measured_at == 9
+    s.update(.Band { at: 2, db: 40 })
+    assert s.eq[2] == 10
+    assert std.text.contains(sent(mut s)[0], "equalizer=f=1000:t=q:w=1.0:g=10")
+    s.update(.Band { at: 2, db: 10 })
+    assert sent(mut s).len() == 0
+    s.update(.Preset(0))
+    s.update(.Leveled(false))
+    assert sent(mut s)[0] == "{\"command\":[\"set_property\",\"af\",\"\"]}"
 }

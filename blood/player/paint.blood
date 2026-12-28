@@ -79,7 +79,7 @@ pub fn spoken(key: str, icon: str) -> str {
         "tema" => "Trocar o tema", "renomear" => "Renomear a lista", "apagar" => "Apagar a lista", "misturar" => "Tocar em ordem aleatória",
         "curtir" => if icon == player.icon.HEART_FULL { "Descurtir" } else { "Curtir" }, "aleatorio" => "Aleatório", "anterior" => "Anterior",
         "tocar" => if icon == player.icon.PAUSE_FULL { "Pausar" } else { "Tocar" }, "proxima" => "Próxima", "repetir" => "Repetir",
-        "letra" => "Letra", "abrir" => "Tocando agora", "mudo" => "Som", "tirar" => "Tirar da fila", "retirar" => "Retirar da biblioteca", _ => key.clone(),
+        "letra" => "Letra", "abrir" => "Tocando agora", "mudo" => "Silenciar", "som" => "Ajustes de som", "tirar" => "Tirar da fila", "retirar" => "Retirar da biblioteca", _ => key.clone(),
     }
 }
 
@@ -127,7 +127,7 @@ priv fn badge(mut v: ui.View<Msg>, key: str, p: Paint, name: str, size: f32, rad
     v.row(key, ui.Box { w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center, style: st }) { mut v => glyph(mut v, "i", name, size * 0.42, p.ink) }
 }
 
-pub fn Auto.icon(a: Auto) -> str { match a { .Most => icon.REPEAT, .Month => icon.CLOCK_3, .Never => icon.MUSIC } }
+pub fn Auto.icon(a: Auto) -> str { match a { .Most => icon.REPEAT, .Month => icon.CLOCK_3, .Never => icon.MUSIC, .Weak => icon.TRIANGLE_ALERT } }
 
 /// Barrinhas no lugar do número da faixa que está tocando.
 priv fn equalizer(mut v: ui.View<Msg>, s: State, p: Paint) {

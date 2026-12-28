@@ -82,7 +82,7 @@ priv fn sidebar(mut v: ui.View<Msg>, s: State, p: Paint) {
         }
         v.scroll("listas", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             for l in s.playlists { list_row(mut v, s, p, "lista-${l.id}", .List(l.id), songs(l.tracks.len())) }
-            for a in [Auto.Most, Auto.Month, Auto.Never] { list_row(mut v, s, p, "auto-$a", .Auto(a), songs(s.auto_count(a))) }
+            for a in [Auto.Most, Auto.Month, Auto.Never, Auto.Weak] { if a != .Weak || s.weak > 0 { list_row(mut v, s, p, "auto-$a", .Auto(a), songs(s.auto_count(a))) } }
         }
     }
 }
@@ -202,6 +202,7 @@ priv fn empty(mut v: ui.View<Msg>, s: State, p: Paint, h: f32) {
             .Liked => ("Nenhuma música curtida", "Toque no coração de uma música para guardar aqui."),
             .List(_) => ("Esta lista está vazia", "No menu de qualquer música, escolha esta lista."),
             .Auto(.Never) => ("Você já ouviu tudo", "Músicas novas aparecem aqui até a primeira vez que tocarem."),
+            .Auto(.Weak) => ("Nenhuma por aqui", "O som das suas músicas vai até os agudos."),
             .Auto(.Month) => ("Nada novo este mês", "As músicas que você adicionar aparecem aqui."),
             _ => ("Nada tocado ainda", "As músicas que você mais ouve aparecem aqui."),
         }
@@ -259,7 +260,8 @@ priv fn hero_of(mut v: ui.View<Msg>, s: State, p: Paint) {
             v.row("h", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(PAD, 0.0), gap: 4.0 }) { mut v =>
                 v.col("c", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
                     say(mut v, "t", name, 36.0, F800, p.text, w - 160.0)
-                    say(mut v, "d", total(s), 14.0, F500, p.text)
+                    let why = if s.page is .Auto(.Weak) { ". O som destas acaba antes dos agudos, sinal de que já foram comprimidas." } else { "" }
+                    say(mut v, "d", "${total(s)}$why", 14.0, F500, p.text, w - 60.0)
                 }
                 if s.page is .List(id) {
                     tool(mut v, "renomear", p, icon.PENCIL, 18.0, p.text, Msg.Open(.Rename { list: id }))

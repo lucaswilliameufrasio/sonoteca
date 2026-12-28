@@ -1,0 +1,119 @@
+/// Volume automático e equalizador. As contas viram filtros do `mpv`, aplicados só ao tocar: o arquivo não muda.
+/// O app do celular segue as mesmas regras; ver docs/som.md.
+namespace player
+
+/// Volume que toda música procura, o mesmo dos serviços de streaming, e o pico que ela não passa.
+priv const TARGET_LUFS: f64 = -14.0
+priv const PEAK_DBTP: f64 = -1.0
+
+pub const BAND_MAX: i64 = 10
+
+pub const BAND_NAMES: [str; 5] = ["Graves", "Médio-graves", "Médios", "Presença", "Agudos"]
+priv const FILTERS: [str; 5] = ["lowshelf", "equalizer", "equalizer", "equalizer", "highshelf"]
+priv const HZ: [f64; 5] = [90.0, 250.0, 1_000.0, 4_000.0, 9_000.0]
+priv const Q: [f64; 5] = [0.707, 1.0, 1.0, 1.0, 0.707]
+
+pub const PRESET_NAMES: [str; 4] = ["Desligado", "Graves", "Voz", "Fone"]
+pub fn preset(i: u64) -> Vec<i64> { match i { 1 => [5, 3, 0, 0, 0], 2 => [-2, 0, 2, 4, 1], 3 => [3, 1, -1, 1, 3], _ => [0, 0, 0, 0, 0] } }
+
+/// Ganho em dB da faixa `band` do equalizador na frequência `hz`, com `gain` dB. Fórmulas do Audio EQ Cookbook.
+priv fn band_db(band: u64, gain: i64, hz: f64) -> f64 {
+    if gain == 0 { return 0.0 }
+    let a = std.f64.pow(10.0, gain.to_f64() / 40.0)
+    let w = 2.0 * std.f64.PI * HZ[band] / 48_000.0
+    let c = std.f64.cos(w)
+    let alpha = std.f64.sin(w) / (2.0 * Q[band])
+    let r = 2.0 * std.f64.sqrt(a) * alpha
+    // Numerador e denominador do filtro: `[b0, b1, b2, a0, a1, a2]`. O grave e o agudo só trocam sinais.
+    let k: [f64; 6] = if FILTERS[band] == "equalizer" {
+        [1.0 + alpha * a, -2.0 * c, 1.0 - alpha * a, 1.0 + alpha / a, -2.0 * c, 1.0 - alpha / a]
+    } else {
+        let s = if FILTERS[band] == "lowshelf" { 1.0 } else { -1.0 }
+        [a * ((a + 1.0) - s * (a - 1.0) * c + r), s * 2.0 * a * ((a - 1.0) - s * (a + 1.0) * c), a * ((a + 1.0) - s * (a - 1.0) * c - r), (a + 1.0) + s * (a - 1.0) * c + r, s * -2.0 * ((a - 1.0) + s * (a + 1.0) * c), (a + 1.0) + s * (a - 1.0) * c - r]
+    }
+    let x = 2.0 * std.f64.PI * hz / 48_000.0
+    10.0 * std.f64.log10(power(k[0], k[1], k[2], x) / power(k[3], k[4], k[5], x))
+}
+
+/// Potência de `p + q·z⁻¹ + r·z⁻²` na frequência `x`.
+priv fn power(p: f64, q: f64, r: f64, x: f64) -> f64 {
+    let re = p + q * std.f64.cos(x) + r * std.f64.cos(2.0 * x)
+    let im = q * std.f64.sin(x) + r * std.f64.sin(2.0 * x)
+    re * re + im * im
+}
+
+/// Quanto o equalizador aumenta a frequência que mais sobe, em dB. Nunca é negativo.
+pub fn boost(eq: Vec<i64>) -> f64 {
+    let top = 0.0
+    for i in 0..60u64 {
+        let hz = 20.0 * std.f64.pow(1_000.0, i.to_f64() / 59.0)
+        let sum = 0.0
+        for b in 0..5u64 { sum += band_db(b, eq[b], hz) }
+        top = std.num.max<f64>(top, sum)
+    }
+    top
+}
+
+/// Ganho da faixa em dB. Música baixa só sobe até onde o pico deixa, e o equalizador ganha espaço para não distorcer.
+pub fn gain_of(leveled: bool, eq: Vec<i64>, loudness: Option<f64>, peak: Option<f64>) -> f64 {
+    let gain = 0.0
+    if leveled && loudness is .Some(l) {
+        gain = TARGET_LUFS - l
+        if gain > 0.0 { gain = std.num.min<f64>(gain, std.num.max<f64>(0.0, PEAK_DBTP - (peak ?? 0.0))) }
+    }
+    let up = boost(eq)
+    if up > 0.0 { gain = std.num.min<f64>(gain, PEAK_DBTP - (peak ?? 0.0) - up) }
+    std.num.clamp<f64>(gain, -24.0, 24.0)
+}
+
+/// Dois números depois do ponto, sem notação científica.
+priv fn decimal(x: f64) -> str {
+    let hundredths = (std.f64.abs(x) * 100.0 + 0.5).to_i64()
+    let sign = if x < 0.0 && hundredths > 0 { "-" } else { "" }
+    "$sign${hundredths / 100}.${two(hundredths % 100)}"
+}
+
+/// O valor de `af` do `mpv` para a faixa. Vazio quando não há o que mudar: o som passa como está no arquivo.
+pub fn State.filter_of(s: State, t: u64) -> str {
+    let gain = decimal(gain_of(s.leveled, s.eq, s.tracks[t].loudness, s.tracks[t].peak))
+    let parts: Vec<str> = []
+    if gain != "0.00" { parts.push("volume=${gain}dB") }
+    for b in 0..5u64 {
+        if s.eq[b] != 0 { parts.push("${FILTERS[b]}=f=${HZ[b].to_i64()}:t=q:w=${Q[b]}:g=${s.eq[b]}") }
+    }
+    if parts.len() == 0 { return "" }
+    // Conta em ponto flutuante, para nada ser cortado no meio do caminho.
+    let chain = "aformat=sample_fmts=fltp"
+    for p in parts { chain = "$chain,$p" }
+    "lavfi=[$chain]"
+}
+
+/// Opção pronta em uso, se for uma.
+pub fn State.preset_now(s: State) -> Option<u64> {
+    for i in 0..PRESET_NAMES.len { if preset(i) == s.eq { return .Some(i) } }
+    .None
+}
+
+/// O som desta faixa acaba antes dos agudos: o arquivo já foi comprimido demais.
+pub fn Track.weak(t: Track) -> bool { t.cutoff_hz is .Some(hz) && hz > 0 && hz <= 16_500 }
+
+@derive(std.Json)
+pub struct Measured { id: i64, loudness_lufs: Option<f64>, peak_dbtp: Option<f64>, cutoff_hz: i64, at_ms: i64 }
+
+/// Medidas que chegaram depois da biblioteca. A faixa que está tocando fica como começou, para o volume não pular.
+pub fn State.measured(mut s: State, all: Vec<Measured>) {
+    let next = s.following()
+    let changed = false
+    for m in all {
+        s.measured_at = std.num.max<i64>(s.measured_at, m.at_ms)
+        let .Some(t) = s.by_id.get_cloned(m.id) else { continue }
+        s.tracks[t].loudness = m.loudness_lufs
+        s.tracks[t].peak = m.peak_dbtp
+        s.tracks[t].cutoff_hz = .Some(m.cutoff_hz)
+        if next is .Some(n) && s.queue[n] == m.id { changed = true }
+    }
+    if all.len() == 0 { return }
+    s.tally()
+    if s.page is .Auto(.Weak) { s.refresh() }
+    if changed { sync_next(mut s) }
+}

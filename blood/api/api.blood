@@ -21,6 +21,9 @@ priv const NEW_LIST: u32 = 14
 priv const SAVE_LIST: u32 = 15
 priv const REMOVE_LIST: u32 = 16
 priv const PATH: u32 = 17
+priv const UNMEASURED: u32 = 18
+priv const SAVE_SOUND: u32 = 19
+priv const SOUNDS: u32 = 20
 
 @derive(std.Json, sql.Row)
 pub struct Track { id: i64, number: i64, title: str, artist: str, album: str, duration_ms: i64, codec: str, play_count: i64 }
@@ -39,7 +42,17 @@ pub struct AlbumItem { id: i64, title: str, artist: str, year: i64, has_cover: b
 
 /// `artist` vazio quer dizer o mesmo do álbum; ver `library`. `last_played_ms` é 0 se nunca tocou.
 @derive(std.Json, sql.Row)
-pub struct TrackItem { id: i64, album_id: i64, number: i64, title: str, artist: str, duration_ms: i64, codec: str, path: str, play_count: i64, liked: bool, added_ms: i64, last_played_ms: i64, modified_ms: i64 }
+pub struct TrackItem { id: i64, album_id: i64, number: i64, title: str, artist: str, duration_ms: i64, codec: str, path: str, play_count: i64, liked: bool, added_ms: i64, last_played_ms: i64, modified_ms: i64, loudness_lufs: Option<f64>, peak_dbtp: Option<f64>, cutoff_hz: Option<i64> }
+
+/// Faixa que falta medir, ou cujo arquivo mudou depois da medida.
+@derive(std.Json, sql.Row)
+pub struct Unmeasured { id: i64, path: str, duration_ms: i64, modified_ms: i64 }
+
+@derive(std.Json)
+pub struct Sound { loudness_lufs: Option<f64>, peak_dbtp: Option<f64>, cutoff_hz: i64, modified_ms: i64 }
+
+@derive(std.Json, sql.Row)
+pub struct Measured { id: i64, loudness_lufs: Option<f64>, peak_dbtp: Option<f64>, cutoff_hz: i64, at_ms: i64 }
 
 @derive(std.Json)
 pub struct Playlist { id: i64, name: str, tracks: Vec<i64> }
@@ -102,7 +115,7 @@ pub fn save(n: NewTrack) -> Saved needs { sql.Db } fails { sql.Error } {
 pub fn library(full: bool = false) -> Library needs { sql.Db } fails { sql.Error } {
     // Álbum que ficou sem faixa (etiqueta corrigida, arquivo removido) não aparece.
     let albums = sql"SELECT l.id, l.title, a.name AS artist, l.year, EXISTS (SELECT 1 FROM covers c WHERE c.album_id = l.id) AS has_cover FROM albums l JOIN artists a ON a.id = l.artist_id WHERE EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = l.id) ORDER BY lower(a.name), l.year, l.id".query_as<AlbumItem>()?
-    let tracks = sql"SELECT t.id, t.album_id, t.number, t.title, coalesce(t.artist, CASE WHEN $full THEN a.name END, '') AS artist, t.duration_ms, t.codec, t.path, t.play_count, t.liked, (extract(epoch FROM t.added_at) * 1000)::bigint AS added_ms, coalesce((extract(epoch FROM t.last_played_at) * 1000)::bigint, 0) AS last_played_ms, t.modified_ms FROM tracks t JOIN albums l ON l.id = t.album_id JOIN artists a ON a.id = l.artist_id ORDER BY t.album_id, t.number, t.path".query_as<TrackItem>()?
+    let tracks = sql"SELECT t.id, t.album_id, t.number, t.title, coalesce(t.artist, CASE WHEN $full THEN a.name END, '') AS artist, t.duration_ms, t.codec, t.path, t.play_count, t.liked, (extract(epoch FROM t.added_at) * 1000)::bigint AS added_ms, coalesce((extract(epoch FROM t.last_played_at) * 1000)::bigint, 0) AS last_played_ms, t.modified_ms, t.loudness_lufs, t.peak_dbtp, t.cutoff_hz FROM tracks t JOIN albums l ON l.id = t.album_id JOIN artists a ON a.id = l.artist_id ORDER BY t.album_id, t.number, t.path".query_as<TrackItem>()?
     let rows = sql"SELECT p.id, p.name, coalesce(string_agg(t.track_id::text, ',' ORDER BY t.position), '') AS tracks FROM playlists p LEFT JOIN playlist_tracks t ON t.playlist_id = p.id GROUP BY p.id ORDER BY lower(p.name), p.id".query_as<PlaylistRow>()?
     let playlists: Vec<Playlist> = []
     for r in rows { playlists.push(Playlist { id: r.id, name: r.name.clone(), tracks: ids(r.tracks) }) }
@@ -122,6 +135,20 @@ pub fn ids(text: str) -> Vec<i64> {
 /// Tira a faixa da biblioteca, com histórico e lugar nas listas. O arquivo não é tocado.
 pub fn remove(id: i64) -> bool needs { sql.Db } fails { sql.Error } {
     sql"DELETE FROM tracks WHERE id = $id RETURNING id".scalar_opt<i64>()? is .Some(_)
+}
+
+/// As próximas faixas a medir, por número. `after` pula as que já foram vistas, como as de um disco desligado.
+pub fn unmeasured(after: i64) -> Vec<Unmeasured> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, path, duration_ms, modified_ms FROM tracks WHERE id > $after AND measured_ms IS DISTINCT FROM modified_ms ORDER BY id LIMIT 20".query_as<Unmeasured>()?
+}
+
+pub fn save_sound(id: i64, s: Sound) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"UPDATE tracks SET loudness_lufs = ${s.loudness_lufs}, peak_dbtp = ${s.peak_dbtp}, cutoff_hz = ${s.cutoff_hz}, measured_ms = ${s.modified_ms}, measured_at = clock_timestamp() WHERE id = $id RETURNING id".scalar_opt<i64>()? is .Some(_)
+}
+
+/// Medidas feitas depois de `after`, em milissegundos, para o player não buscar a biblioteca inteira de novo.
+pub fn sounds(after: i64) -> Vec<Measured> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, loudness_lufs, peak_dbtp, coalesce(cutoff_hz, 0) AS cutoff_hz, (extract(epoch FROM measured_at) * 1000)::bigint AS at_ms FROM tracks WHERE measured_at > to_timestamp($after::bigint / 1000.0) ORDER BY measured_at LIMIT 5000".query_as<Measured>()?
 }
 
 /// Onde está o arquivo da faixa, para quem o envia ao celular.
@@ -181,6 +208,12 @@ priv fn answer(route: u32, req: http.Request) -> http.Response needs { sql.Db } 
         return http.Response.json(200, save(n)?)
     }
     if route == LIBRARY { return http.Response.json(200, library((std.bytes.to_str(req.query()) ?? "") == "artista=sempre")?) }
+    if route == UNMEASURED || route == SOUNDS {
+        let raw = std.bytes.to_str(req.query()) catch { _ => return empty(400) }
+        let after = std.text.parse_i64(try { std.url.query_param(raw, "after")? } catch { _ => return empty(400) }) catch { _ => return empty(400) }
+        if route == SOUNDS { return http.Response.json(200, sounds(after)?) }
+        return http.Response.json(200, unmeasured(after)?)
+    }
     if route == NEW_LIST {
         let list = req.json<NewPlaylist>() catch { _ => return empty(400) }
         return match save_playlist(0, list)? { .Some(s) => http.Response.json(200, s), .None => empty(404) }
@@ -189,6 +222,10 @@ priv fn answer(route: u32, req: http.Request) -> http.Response needs { sql.Db } 
     if route == REMOVE { return done(remove(id)?) }
     if route == LIKE { return done(like(id, true)?) }
     if route == UNLIKE { return done(like(id, false)?) }
+    if route == SAVE_SOUND {
+        let s = req.json<Sound>() catch { _ => return empty(400) }
+        return done(save_sound(id, s)?)
+    }
     if route == COVER {
         return match cover(id)? { .Some(b) => http.Response.bytes(200, b).with_content_type("image/jpeg"), .None => empty(404) }
     }
@@ -252,6 +289,9 @@ pub layer Routes: http.Exchange needs { sql.Db, std.sys.Stdio } {
         b.add_with_plan(http.Method.Delete, "/tracks/{id}", REMOVE, http.BodyPlan.Worker {})?
         b.add_with_plan(http.Method.Put, "/tracks/{id}/like", LIKE, http.BodyPlan.Worker {})?
         b.add_with_plan(http.Method.Delete, "/tracks/{id}/like", UNLIKE, http.BodyPlan.Worker {})?
+        b.add_with_plan(http.Method.Get, "/unmeasured", UNMEASURED, http.BodyPlan.Worker {})?
+        b.add_with_plan(http.Method.Get, "/sounds", SOUNDS, http.BodyPlan.Worker {})?
+        b.add_with_plan(http.Method.Put, "/tracks/{id}/sound", SAVE_SOUND, http.BodyPlan.Worker {})?
         b.add_with_plan(http.Method.Get, "/albums/{id}/cover", COVER, http.BodyPlan.Worker {})?
         b.add_with_plan(http.Method.Put, "/tracks/{id}/cover", SAVE_COVER, http.BodyPlan.Worker { max_bytes: .Some(2_097_152) })?
         b.add_with_plan(http.Method.Post, "/playlists", NEW_LIST, http.BodyPlan.Worker { max_bytes: .Some(1_048_576) })?

@@ -171,7 +171,7 @@ token=$(pair Outro)
 is "servidor, celular e banco são deste teste" "$([ "$(mine | wc -l)" -ge 3 ] && echo sim)" sim
 kill $server; wait $server || true; server=
 names() { for f in $(mine); do cat "${f%environ}comm" 2>/dev/null || true; done | sort -u | paste -sd,; }
-left=$(names); is "para na hora; só pode sobrar o sleep de 1 segundo do script" "${left#sleep}" ""
+is "para na hora; só podem sobrar o sleep de 1 segundo e o ffmpeg que mede o som, já encerrando" "$(names | tr , '\n' | grep -vxE 'sleep|ffmpeg' || true)" ""
 sleep 1.2
 is "nada continua ligado" "$(names)$(ss -Hltn "sport >= :$port and sport <= :$((port + 2))" | wc -l)" 0
 is "pareamento continua na próxima vez" "$("$app" phones | cut -d, -f1)" Outro

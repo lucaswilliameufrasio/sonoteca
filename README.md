@@ -18,6 +18,7 @@ Os prints são do app rodando, com discos inventados.
 - Ouvir FLAC, MP3, Opus, AAC e outros formatos que você já tem em arquivo.
 - Achar qualquer música enquanto digita, sem ligar para acento.
 - Montar listas, curtir e ver o que você mais ouviu ou nunca tocou.
+- Ouvir tudo no mesmo volume, ajustar graves e agudos e descobrir quais arquivos têm som ruim.
 
 ## O que resolve
 
@@ -93,6 +94,22 @@ sonoteca import --remove-missing /mnt/hd/musicas
 - **Letra**: um `.lrc` com o mesmo nome da música, ou a letra gravada no arquivo.
 - **Ouvida**: conta depois da metade da música ou de 4 minutos.
 
+### Som
+
+O botão de controles, ao lado do volume, abre os ajustes:
+
+![Janela de som com o volume automático e o equalizador](docs/screenshots/sound.png)
+
+- **Volume automático**: deixa todas as músicas no mesmo volume, sem mudar os arquivos. Já vem ligado. As músicas novas são
+  medidas em segundo plano, cerca de uma por segundo.
+- **Equalizador**: opções prontas e cinco controles, de graves a agudos.
+- **Vale baixar de novo**: lista que aparece quando há músicas com o som cortado antes dos agudos, sinal de que já foram
+  comprimidas, mesmo que o arquivo diga 320 kbps ou FLAC.
+
+![Lista das músicas que vale baixar de novo](docs/screenshots/quality.png)
+
+As contas e os limites estão em [docs/som.md](docs/som.md).
+
 | Tecla | O que faz |
 |---|---|
 | Espaço | Toca e pausa |
@@ -149,6 +166,8 @@ consulta dessa rota mudou nas três versões e não foi medida de novo.
 | `PUT` e `DELETE /tracks/{id}/like` | Curtir e descurtir |
 | `POST /playlists`, `PUT` e `DELETE /playlists/{id}` | Listas |
 | `GET /tracks/{id}/path` | Onde está o arquivo da faixa |
+| `GET /unmeasured?after=` e `PUT /tracks/{id}/sound` | Faixas com o som por medir, e a medida de uma delas |
+| `GET /sounds?after=` | Medidas novas desde a hora dada |
 | `DELETE /tracks/{id}` | Tira a faixa da biblioteca, sem tocar no arquivo |
 
 ### Desenvolver

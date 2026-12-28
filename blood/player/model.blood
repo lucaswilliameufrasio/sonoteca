@@ -18,6 +18,10 @@ pub struct Track {
     liked: bool
     added_ms: i64
     last_played_ms: i64
+    /// Volume em LUFS e pico em dBTP. `cutoff_hz` vazio quer dizer que falta medir.
+    loudness: Option<f64>
+    peak: Option<f64>
+    cutoff_hz: Option<i64>
     /// Título, artista e álbum em minúsculas e sem acento, para a busca.
     key: str
 }
@@ -32,7 +36,7 @@ pub struct Playlist { id: i64, name: str, tracks: Vec<i64> }
 
 /// Listas que se montam sozinhas.
 @derive(Copy, Eq, Show)
-pub enum Auto { Most, Month, Never }
+pub enum Auto { Most, Month, Never, Weak }
 
 @derive(Copy, Eq, Show)
 pub enum Page { Home, Albums, Artists, Songs, Liked, Album(i64), Artist(u64), List(i64), Auto(Auto), Search }
@@ -66,7 +70,7 @@ pub enum Library { Waiting, Ready, Offline }
 pub struct Menu { track: i64, item: u64, x: f32, y: f32 }
 
 @derive(Copy, Eq)
-pub enum Ask { NewList { track: i64 }, Rename { list: i64 }, Delete { list: i64 }, Sources, DropSource { at: u64 } }
+pub enum Ask { NewList { track: i64 }, Rename { list: i64 }, Delete { list: i64 }, Sources, Sound, DropSource { at: u64 } }
 
 pub struct Dialog { ask: Ask, text: str }
 
@@ -89,6 +93,7 @@ pub enum Do {
     Lyrics { id: i64, path: str }
     Mpv { line: str }
     Remember
+    Sounds { after: i64 }
 }
 
 pub enum Msg {
@@ -97,6 +102,7 @@ pub enum Msg {
     Shuffle, Repeat, Like(i64), Drag(f32), Seek(f32), SeekMs(i64), Volume(f32), Mute
     Side(bool), Full(bool), Theme, OpenMenu(Menu), PlayNext(i64), Enqueue(i64), AddTo { list: i64, track: i64 }, TakeOut { list: i64, item: u64 }
     Open(Ask), DialogText(str), Confirm, Close, Sorted(Sort), Import, Pick(bool), Retry, Tick, Wake, Heard, Hush, Dismiss, SearchKey
+    Leveled(bool), Preset(u64), Band { at: u64, db: i64 }, Measuring
 }
 
 pub struct State {
@@ -107,6 +113,10 @@ pub struct State {
     /// Quantas já tocaram e quantas entraram nos últimos 30 dias.
     played: u64 = 0
     recent: u64 = 0
+    weak: u64 = 0
+    /// Quantas faltam medir, e a hora da última medida recebida.
+    unmeasured: u64 = 0
+    measured_at: i64 = 0
     by_id: Map<i64, u64> = Map.new<i64, u64>()
     album_by_id: Map<i64, u64> = Map.new<i64, u64>()
     library: Library = .Waiting
@@ -146,6 +156,9 @@ pub struct State {
     drag: Option<f32> = .None
     volume: i64 = 80
     muted: bool = false
+    /// Volume automático, e os cinco controles do equalizador em dB.
+    leveled: bool = true
+    eq: Vec<i64> = [0, 0, 0, 0, 0]
     seed: u64 = 88172645463325252
 
     lyrics_side: bool = false
@@ -222,7 +235,7 @@ pub fn greeting(hour: u64) -> str {
 }
 
 pub fn Auto.name(a: Auto) -> str {
-    match a { .Most => "Mais tocadas", .Month => "Adicionadas este mês", .Never => "Nunca ouvidas" }
+    match a { .Most => "Mais tocadas", .Month => "Adicionadas este mês", .Never => "Nunca ouvidas", .Weak => "Vale baixar de novo" }
 }
 
 /// Verso que está sendo cantado, se a letra tem tempo.
@@ -240,7 +253,7 @@ pub fn verse_at(verses: Vec<lyrics.Verse>, ms: i64) -> Option<u64> {
 @derive(std.Json)
 pub struct AlbumData { id: i64, title: str, artist: str, year: i64, has_cover: bool }
 @derive(std.Json)
-pub struct TrackData { id: i64, album_id: i64, number: i64, title: str, artist: str, duration_ms: i64, codec: str, path: str, play_count: i64, liked: bool, added_ms: i64, last_played_ms: i64 }
+pub struct TrackData { id: i64, album_id: i64, number: i64, title: str, artist: str, duration_ms: i64, codec: str, path: str, play_count: i64, liked: bool, added_ms: i64, last_played_ms: i64, loudness_lufs: Option<f64> = .None, peak_dbtp: Option<f64> = .None, cutoff_hz: Option<i64> = .None }
 @derive(std.Json)
 pub struct LibraryData { albums: Vec<AlbumData>, tracks: Vec<TrackData>, playlists: Vec<Playlist> }
 
@@ -270,6 +283,7 @@ pub fn State.load(mut s: State, move data: LibraryData) {
         s.tracks.push(Track {
             id: t.id, album: ix, number: t.number, title: t.title.clone(), artist: artist.clone(), guest, duration_ms: t.duration_ms
             codec: t.codec.clone(), path: t.path.clone(), play_count: t.play_count, liked: t.liked, added_ms: t.added_ms, last_played_ms: t.last_played_ms
+            loudness: t.loudness_lufs, peak: t.peak_dbtp, cutoff_hz: t.cutoff_hz
             key: fold("${t.title} $artist ${s.albums[ix].title}")
         })
     }
@@ -347,6 +361,7 @@ pub fn State.auto(s: State, a: Auto) -> Vec<u64> {
             .Most => t.play_count > 0,
             .Month => t.added_ms > s.now_ms - month,
             .Never => t.play_count == 0,
+            .Weak => t.weak(),
         }
         if fits { out.push(i) }
     }
@@ -356,13 +371,13 @@ pub fn State.auto(s: State, a: Auto) -> Vec<u64> {
             out.truncate(50)
         },
         .Month => out.sort_by { (x: u64, y: u64) -> std.Ordering => s.tracks[y].added_ms.cmp(s.tracks[x].added_ms) },
-        .Never => {},
+        .Never | .Weak => {},
     }
     out
 }
 
 pub fn State.auto_count(s: State, a: Auto) -> u64 {
-    match a { .Most => std.num.min<u64>(s.played, 50), .Month => s.recent, .Never => s.tracks.len() - s.played }
+    match a { .Most => std.num.min<u64>(s.played, 50), .Month => s.recent, .Never => s.tracks.len() - s.played, .Weak => s.weak }
 }
 
 /// Refaz as contas da barra lateral. Contar a cada quadro pesava com dezenas de milhares de faixas.
@@ -370,9 +385,13 @@ pub fn State.tally(mut s: State) {
     let since = s.now_ms - 30 * 86_400_000
     s.played = 0
     s.recent = 0
+    s.weak = 0
+    s.unmeasured = 0
     for i in 0..s.tracks.len() {
         if s.tracks[i].play_count > 0 { s.played += 1 }
         if s.tracks[i].added_ms > since { s.recent += 1 }
+        if s.tracks[i].weak() { s.weak += 1 }
+        if s.tracks[i].cutoff_hz is .None { s.unmeasured += 1 }
     }
 }
 

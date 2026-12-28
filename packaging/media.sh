@@ -71,8 +71,8 @@ pcm=pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,pcm_f32le,pcm_f3
   --disable-debug --disable-ffplay --enable-zlib --enable-protocol=file,pipe,fd \
   --enable-demuxer=aac,aiff,ape,ass,asf,caf,dsf,flac,image2,image2pipe,image_jpeg_pipe,image_png_pipe,image_webp_pipe,image_bmp_pipe,image_gif_pipe,matroska,mov,mp3,mpc,mpc8,ogg,tak,tta,w64,wav,wv \
   --enable-decoder=aac,aac_latm,alac,ape,flac,mp1float,mp2float,mp3float,mp3,mpc7,mpc8,opus,tak,tta,vorbis,wavpack,wmav1,wmav2,wmapro,dsd_lsbf,dsd_msbf,dsd_lsbf_planar,dsd_msbf_planar,adpcm_ms,adpcm_ima_wav,mjpeg,png,webp,vp8,bmp,gif,$pcm \
-  --enable-parser=aac,aac_latm,flac,mjpeg,mpegaudio,opus,png,tak,vorbis,vp8,webp,gif,bmp --enable-encoder=mjpeg,pcm_s16le --enable-muxer=image2pipe,pcm_s16le \
-  --enable-filter=scale,crop,format,null,copy,trim,aresample,aformat,anull,atrim,volume
+  --enable-parser=aac,aac_latm,flac,mjpeg,mpegaudio,opus,png,tak,vorbis,vp8,webp,gif,bmp --enable-encoder=mjpeg,pcm_s16le,pcm_f32le --enable-muxer=image2pipe,pcm_s16le,pcm_f32le,null \
+  --enable-filter=scale,crop,format,null,copy,trim,aresample,aformat,anull,atrim,volume,ebur128,equalizer,lowshelf,highshelf
 make -j"$jobs"; make install
 get mpv bcfebbfa2b65a6d88dc97ea18117831072373e38b5785a2afb874ed4df5070dd $gh/mpv-player/mpv/archive/refs/tags/v0.42.0.tar.gz
 license mpv Copyright LICENSE.LGPL

@@ -8,6 +8,7 @@ pub enum Job {
     Wave { id: i64, path: str }
     Lyrics { id: i64, path: str }
     Import { sources: Vec<str> }
+    Sounds { after: i64 }
     Pick { files: bool, kde: bool, start: str }
     DropTracks { ids: Vec<i64> }
     StopImport
@@ -23,6 +24,7 @@ pub enum Done {
     Wave { id: i64, peaks: Vec<u8> }
     Lyrics { id: i64, verses: Vec<lyrics.Verse> }
     Imported { text: str }
+    Sounds { all: Vec<Measured> }
     Picked { paths: Vec<str>, problem: str }
     Stopped
     Saved
@@ -54,6 +56,7 @@ pub fn run(job: Job, url: str) -> Done needs { std.sys.Fs, std.sys.Process, std.
         .Wave { id, path } => Done.Wave { id, peaks: wave(path) },
         .Lyrics { id, path } => Done.Lyrics { id, verses: lyrics.of(path) },
         .Import { sources } => import(sources),
+        .Sounds { after } => Done.Sounds { all: try { ask(.Get, "$url/sounds?after=$after", "")?.json<Vec<Measured>>()? } catch { _ => [] } },
         .StopImport => { stop_import(); Done.Stopped },
         .Pick { files, kde, start } => pick(files, kde, start),
         .DropTracks { ids } => {

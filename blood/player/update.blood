@@ -20,15 +20,16 @@ pub fn hello(volume: i64) -> Vec<str> {
 
 pub fn ask_position() -> str { "{\"command\":[\"get_property\",\"time-pos\"],\"request_id\":$R_POS}" }
 
-priv fn load_line(path: str, mode: str) -> str {
+/// Cada arquivo leva o próprio filtro, então o volume muda junto com a faixa, sem atraso e sem pausa.
+priv fn load_line(s: State, t: u64, mode: str) -> str {
     let id = if mode == "replace" { R_LOAD } else { 0 }
-    "{\"command\":[\"loadfile\",${std.json.encode(path)},\"$mode\"],\"request_id\":$id}"
+    "{\"command\":[\"loadfile\",${std.json.encode(s.tracks[t].path)},\"$mode\",-1,{\"af\":\"${s.filter_of(t)}\"}],\"request_id\":$id}"
 }
 
-priv fn path_of(s: State, at: u64) -> Option<str> {
+/// Posição em `tracks` do que está em `queue[at]`.
+priv fn track_at(s: State, at: u64) -> Option<u64> {
     if at >= s.queue.len() { return .None }
-    let .Some(t) = s.by_id.get_cloned(s.queue[at]) else { return .None }
-    .Some(s.tracks[t].path.clone())
+    s.by_id.get_cloned(s.queue[at])
 }
 
 /// O que toca quando a faixa atual acaba sozinha.
@@ -41,7 +42,7 @@ pub fn State.following(s: State) -> Option<u64> {
 
 /// A próxima faixa já fica aberta no `mpv`, para a troca não ter silêncio.
 priv fn append_next(mut s: State) {
-    if s.following() is .Some(n) && path_of(s, n) is .Some(p) { mpv(mut s, load_line(p, "append")) }
+    if s.following() is .Some(n) && track_at(s, n) is .Some(t) { let line = load_line(s, t, "append"); mpv(mut s, line) }
 }
 
 /// Fila, aleatório ou repetição mudou: refaz só a próxima.
@@ -79,7 +80,7 @@ pub fn State.details(mut s: State) {
 
 /// Abre e toca `queue[at]`.
 priv fn start(mut s: State, resume_ms: i64 = 0) {
-    let .Some(p) = path_of(s, s.at) else { return }
+    let .Some(t) = track_at(s, s.at) else { return }
     new_current(mut s)
     s.pos_ms = resume_ms
     s.resume_ms = resume_ms
@@ -87,7 +88,8 @@ priv fn start(mut s: State, resume_ms: i64 = 0) {
     s.loaded = true
     s.ended = false
     s.playing = true
-    mpv(mut s, load_line(p, "replace"))
+    let line = load_line(s, t, "replace")
+    mpv(mut s, line)
     mpv(mut s, "{\"command\":[\"set_property\",\"pause\",false]}")
     append_next(mut s)
 }
@@ -258,6 +260,15 @@ priv fn set_volume(mut s: State) {
     s.todo.push(Do.Remember)
 }
 
+/// Ajuste de som mudou: vale já na faixa que está tocando e na próxima.
+priv fn retune(mut s: State) {
+    if s.loaded && s.current() is .Some(t) {
+        let filter = s.filter_of(t)
+        mpv(mut s, "{\"command\":[\"set_property\",\"af\",\"$filter\"]}")
+    }
+    sync_next(mut s)
+}
+
 // ---------------------------------------------------------------- navegação
 
 priv fn go(mut s: State, page: Page) {
@@ -391,14 +402,14 @@ priv fn confirm(mut s: State) {
             if s.page == Page.List(list) { s.page = .Home; s.scroll = 0.0 }
             s.refresh()
         },
-        .Sources => {},
+        .Sources | .Sound => {},
         .DropSource { at } => drop_source(mut s, at),
     }
 }
 
 pub fn State.update(mut s: State, move msg: Msg) {
     // Qualquer escolha fecha o menu. O que vem do relógio, da janela e do mpv não conta como escolha.
-    let passive = msg is .Tick | .Wake | .Heard | .Hush | .Size(_, _) | .OpenMenu(_)
+    let passive = msg is .Tick | .Wake | .Heard | .Hush | .Measuring | .Size(_, _) | .OpenMenu(_)
     if !passive { s.menu = .None }
     match move msg {
         .Go(p) => go(mut s, p),
@@ -522,6 +533,14 @@ pub fn State.update(mut s: State, move msg: Msg) {
         .Hush => s.toast = "",
         .Dismiss => {},
         .Tick => tick(mut s),
+        .Measuring => s.todo.push(Do.Sounds { after: s.measured_at }),
+        .Leveled(on) => { s.leveled = on; retune(mut s) },
+        .Preset(i) => { s.eq = preset(i); retune(mut s) },
+        .Band { at, db } => {
+            let fits = std.num.clamp<i64>(db, 0 - BAND_MAX, BAND_MAX)
+            // Arrastar avisa a cada ponto: só conta quando o valor muda.
+            if s.eq[at] != fits { s.eq[at] = fits; retune(mut s) }
+        },
         .Wake | .Heard => {},
     }
 }

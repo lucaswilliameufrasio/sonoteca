@@ -42,9 +42,11 @@ alive() { curl -fs -o /dev/null -m 2 "$SONOTECA_URL/healthz"; }
 stop() {
   # Um segundo Ctrl+C não interrompe o desligamento, que já está em curso.
   trap - EXIT; trap '' INT TERM HUP
-  for p in ${phone:-} ${api:-}; do kill "$p" 2>/dev/null || true; wait "$p" 2>/dev/null || true; done
+  # Só espera quem ainda existe: quando o sinal chega a todos de uma vez, o bash pode esperar para sempre um
+  # processo que já saiu.
+  for p in ${measure:-} ${phone:-} ${api:-}; do if kill "$p" 2>/dev/null; then wait "$p" 2>/dev/null || true; fi; done
   pgrun pg_ctl -D "$data/banco" -m fast -w -t 30 stop >/dev/null 2>&1 || true
-  [ -z "${db_pid:-}" ] || wait "$db_pid" 2>/dev/null || true
+  if [ -n "${db_pid:-}" ] && kill -0 "$db_pid" 2>/dev/null; then wait "$db_pid" 2>/dev/null || true; fi
 }
 # Usa o servidor que já estiver ligado, da janela ou do `sonoteca server`. Senão, liga um, que para
 # junto com quem ligou.
@@ -98,6 +100,9 @@ start() {
   # Só abre a porta para a rede quando há celular pareado.
   PORT=$phoneport setpriv --pdeathsig TERM "$out/phone" serve 2>"$data/celular.log" 9>&- &
   phone=$!
+  # Mede o som das músicas novas com a menor prioridade, uma por vez.
+  nice -n 19 setpriv --pdeathsig TERM "$out/importer" --measure 2>"$data/medidas.log" 9>&- &
+  measure=$!
 }
 # Cada migração entra junto com o próprio registro: ou as duas coisas, ou nenhuma.
 migrate() {
