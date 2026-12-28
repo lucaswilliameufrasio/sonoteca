@@ -17,7 +17,9 @@ finish() {
   code=$?; trap - EXIT
   if [ $code != 0 ]; then echo "--- ainda ligados"; mine; echo "--- registros"; tail -n 30 "$SONOTECA_DATA"/*.log "$work"/*.txt 2>/dev/null || true; shot falha || true; fi
   mine | awk '{ print $1 }' | xargs kill -9 2>/dev/null || true
-  rm -rf "$work"; exit $code
+  # O portal de documentos do sistema pode montar arquivos reais aqui dentro, porque $work é o XDG_RUNTIME_DIR do
+  # teste: montagem nenhuma pode ser apagada junto.
+  if [ $mac ]; then rm -rf "$work"; else rm -rf --one-file-system "$work"; fi; exit $code
 }
 trap finish EXIT
 is() { [ "$2" = "$3" ] && echo "ok: $1" || { echo "FALHOU: $1: esperado '$3', veio '$2'"; exit 1; }; }
