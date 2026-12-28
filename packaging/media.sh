@@ -28,7 +28,7 @@ fi
 pre=$work/pre; mkdir -p "$pre" "$work/bin" "$work/licenses"
 get() { # pasta sha256 endereço
   echo "== $1" >&3
-  curl -fsSL --retry 3 -o "$work/tgz" "$3"; echo "$2  $work/tgz" | sum
+  curl -fsSL --connect-timeout 20 --retry 5 --retry-all-errors -o "$work/tgz" "$3"; echo "$2  $work/tgz" | sum
   mkdir "$work/$1"; tar -xf "$work/tgz" -C "$work/$1" --strip-components 1; cd "$work/$1"
   echo "$1: $3" >> "$work/licenses/SOURCES"
 }
