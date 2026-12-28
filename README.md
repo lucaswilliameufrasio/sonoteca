@@ -55,7 +55,7 @@ também no Mac.
 | Forma | Como |
 |---|---|
 | Ubuntu 24.04, Debian 13 ou mais novos | Baixe o `.deb` (`amd64` ou `arm64`) e rode `sudo apt install ./sonoteca_*.deb` |
-| Sem instalar | Baixe o `.AppImage` (`x86_64` ou `aarch64`), marque como executável e abra |
+| Sem instalar | Baixe o `.AppImage` (`x86_64` ou `aarch64`), marque como executável e abra. Ao abrir, ela entra no menu de aplicativos com o ícone |
 
 ### Baixar pelo navegador no Mac
 
@@ -70,7 +70,7 @@ O macOS também pergunta se a Sonoteca pode ler Downloads, Documentos ou um disc
 
 ### Remover
 
-- Linux, versão do instalador: `rm -r ~/.local/share/sonoteca-app ~/.local/bin/sonoteca ~/.local/share/applications/sonoteca.desktop`
+- Linux, versão do instalador ou AppImage: `rm -r ~/.local/share/sonoteca-app ~/.local/bin/sonoteca ~/.local/share/applications/sonoteca.desktop ~/.local/share/icons/hicolor/scalable/apps/sonoteca.svg`
 - Mac: `rm -r ~/Applications/Sonoteca.app ~/.local/bin/sonoteca`
 
 A biblioteca só some se você apagar também `~/.local/share/sonoteca`.

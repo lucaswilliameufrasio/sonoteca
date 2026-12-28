@@ -9,7 +9,7 @@ app=$(realpath "$1"); demo=$(realpath "$2"); mkdir -p "$3"; shots=$(realpath "$3
 mac=; [ "$(uname -s)" != Darwin ] || mac=1
 port=${SONOTECA_PORT:-8390}; u=http://127.0.0.1:$port; phone=http://127.0.0.1:$((port + 2))
 work=$(realpath "$(mktemp -d /tmp/sono.XXXXXX)"); music=$work/musicas; mkdir -p "$music" "$work/config/sonoteca"
-export SONOTECA_DATA=$work/dados SONOTECA_PORT=$port XDG_CONFIG_HOME=$work/config TMPDIR=$work XDG_RUNTIME_DIR=$work SONOTECA_AO=null
+export SONOTECA_DATA=$work/dados SONOTECA_PORT=$port XDG_CONFIG_HOME=$work/config XDG_DATA_HOME=$work/share TMPDIR=$work XDG_RUNTIME_DIR=$work SONOTECA_AO=null
 # Tudo o que este teste abre tem uma destas marcas na linha de comando.
 case $app in *.AppImage) mark="$app|$work" ;; *) mark="$(dirname "$app")/out/|$(dirname "$(dirname "$app")")/MacOS/|$app|$work" ;; esac
 mine() { ps -axww -o pid=,args= | grep -E -- "$mark" | grep -vE 'grep|bench/package.sh' || true; }

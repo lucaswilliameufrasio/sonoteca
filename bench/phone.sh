@@ -4,7 +4,7 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd); demo=$(realpath "$1"); port=${PORT:-8290}
 work=$(mktemp -d); music=$work/musicas; mkdir -p "$music" "$work/config"
-export SONOTECA_DATA=$work/dados SONOTECA_PORT=$port XDG_CONFIG_HOME=$work/config
+export SONOTECA_DATA=$work/dados SONOTECA_PORT=$port XDG_CONFIG_HOME=$work/config XDG_DATA_HOME=$work/share
 app=$root/sonoteca; u=http://127.0.0.1:$((port + 2)); local=http://127.0.0.1:$port; server=
 finish() { code=$?; [ -z "$server" ] || { kill "$server" 2>/dev/null; wait "$server" 2>/dev/null; } || true; [ $code = 0 ] || tail -n 20 "$SONOTECA_DATA"/*.log 2>/dev/null || true; rm -rf "$work"; }
 trap finish EXIT
@@ -149,6 +149,7 @@ less "memória durante os 8 envios, em KB; antes era $before" "$during" 65536
 
 echo "- computador e celular juntos"
 is "a janela abre com o servidor já ligado" "$(SONOTECA_SCENE=album SONOTECA_AO=null SONOTECA_SHOT=$work/tela.png timeout 60 "$app" >/dev/null 2>&1; echo $?)$(file -b --mime-type "$work/tela.png")" 0image/png
+is "abrir põe o atalho com o ícone no menu" "$(sed -n 's/^Exec=//p' "$XDG_DATA_HOME/applications/sonoteca.desktop")$(ls "$XDG_DATA_HOME/icons/hicolor/scalable/apps")" "\"$app\"sonoteca.svg"
 is "fechar a janela não desliga o servidor" "$(mycode $u/library)$(kill -0 $server && echo vivo)" 200vivo
 is "importar com o servidor ligado" "$("$app" import "$demo/Trio Asfalto" | cut -d, -f1)$(my $u/library | jq '[.albums[]|select(.title=="Km 300")]|length')" "5 faixas lidas1"
 other=$(pair "Tablet")

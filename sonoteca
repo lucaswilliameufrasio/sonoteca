@@ -7,7 +7,7 @@
 #   sonoteca phones                    lista os celulares com acesso
 #   sonoteca phones remove NOME        tira o acesso de um celular
 #   sonoteca server         deixa o servidor ligado sem abrir o player, até Ctrl+C
-#   sonoteca shortcut       põe a Sonoteca no menu de aplicativos
+#   sonoteca shortcut       põe a Sonoteca no menu de aplicativos (abrir o player já faz isso)
 #   sonoteca --version      mostra a versão
 # Os nomes em português da 0.2.0 (importar, celular, celulares, servidor, atalho...) continuam valendo.
 set -eu
@@ -114,6 +114,28 @@ migrate() {
     { cat "$m"; echo; echo "INSERT INTO schema_migrations (name) VALUES ('$name');"; } | sql -1 >/dev/null || die "A migração $name falhou; nada foi alterado por ela."
   done
 }
+# Atalho no menu, com o ícone. É por ele que o Linux acha o ícone da janela, que se apresenta como `sonoteca`.
+shortcut() {
+  apps=${XDG_DATA_HOME:-$HOME/.local/share}
+  mkdir -p "$apps/applications" "$apps/icons/hicolor/scalable/apps"
+  cp "$here/assets/sonoteca.svg" "$apps/icons/hicolor/scalable/apps/sonoteca.svg"
+  # Num AppImage, o caminho que fica é o do arquivo baixado.
+  sed "s|^Exec=.*|Exec=\"${APPIMAGE:-$self}\"|" "$here/packaging/sonoteca.desktop" > "$apps/applications/sonoteca.desktop.new"
+  mv "$apps/applications/sonoteca.desktop.new" "$apps/applications/sonoteca.desktop"
+}
+# Sem atalho, a janela fica com o ícone genérico. O pacote .deb já instala um; fora dele, o app cria o seu ao abrir
+# e o atualiza quando a Sonoteca muda de lugar.
+ensure_shortcut() {
+  [ -z "$mac" ] || return 0
+  own=${XDG_DATA_HOME:-$HOME/.local/share}/applications/sonoteca.desktop
+  if [ ! -e "$own" ]; then
+    dirs=${XDG_DATA_DIRS:-/usr/local/share:/usr/share}
+    for d in $(printf '%s' "$dirs" | tr : ' '); do [ ! -e "$d/applications/sonoteca.desktop" ] || return 0; done
+  else
+    grep -qxF "Exec=\"${APPIMAGE:-$self}\"" "$own" && return 0
+  fi
+  shortcut 2>/dev/null || true
+}
 open_player() {
   [ ! -x "$media/mpv" ] || "$media/mpv" --version >/dev/null 2>&1 || die "Faltam as bibliotecas de som do sistema: instale libpulse e alsa-lib."
   # O player guarda os caminhos, então eles precisam ser completos.
@@ -123,6 +145,7 @@ open_player() {
     path=$(realpath -- "$1")
     shift; set -- "$@" "$path"; n=$((n - 1))
   done
+  ensure_shortcut
   connect
   exec 8>"$data/janela"
   flock -n 8 || die "A Sonoteca já está aberta."
@@ -192,11 +215,7 @@ case ${1:-} in
     esac ;;
   shortcut|atalho)
     [ -z "$mac" ] || die "No macOS não precisa: a Sonoteca já aparece em Aplicativos."
-    apps=${XDG_DATA_HOME:-$HOME/.local/share}
-    mkdir -p "$apps/applications" "$apps/icons/hicolor/scalable/apps"
-    cp "$here/assets/sonoteca.svg" "$apps/icons/hicolor/scalable/apps/sonoteca.svg"
-    # Num AppImage, o caminho que fica é o do arquivo baixado.
-    sed "s|^Exec=.*|Exec=\"${APPIMAGE:-$self}\"|" "$here/packaging/sonoteca.desktop" > "$apps/applications/sonoteca.desktop"
+    shortcut
     echo "Pronto: a Sonoteca está no menu de aplicativos." ;;
   --version|--versao) cat "$here/VERSION" ;;
   *) [ -e "$1" ] || { sed -n '2,12s/^# \{0,1\}//p' "$0"; exit 2; }
